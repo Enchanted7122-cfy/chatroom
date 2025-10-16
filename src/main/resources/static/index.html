@@ -1,0 +1,903 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>Netty 好友聊天</title>
+    <style>
+        :root {
+            color-scheme: light;
+            font-family: "Segoe UI", Arial, sans-serif;
+        }
+        body {
+            margin: 0;
+            padding: 0;
+            background: #f4f6fb;
+            color: #333;
+        }
+        main {
+            max-width: 1100px;
+            margin: 0 auto;
+            padding: 32px 24px 48px;
+        }
+        h1 {
+            margin: 0 0 24px;
+            font-size: 28px;
+            text-align: center;
+            color: #2e5aac;
+        }
+        .card {
+            background: #fff;
+            border-radius: 12px;
+            padding: 24px;
+            box-shadow: 0 12px 24px rgba(46, 90, 172, 0.08);
+        }
+        .auth-container {
+            display: flex;
+            gap: 24px;
+            justify-content: center;
+            flex-wrap: wrap;
+        }
+        .auth-card {
+            width: 320px;
+        }
+        label {
+            display: block;
+            margin-bottom: 6px;
+            font-weight: 600;
+        }
+        input[type="text"],
+        input[type="password"] {
+            width: 100%;
+            padding: 10px 12px;
+            border: 1px solid #d5dff4;
+            border-radius: 8px;
+            box-sizing: border-box;
+            margin-bottom: 14px;
+            transition: border-color 0.2s ease;
+        }
+        input[type="text"]:focus,
+        input[type="password"]:focus {
+            outline: none;
+            border-color: #2e5aac;
+        }
+        button {
+            background: #2e5aac;
+            color: #fff;
+            border: none;
+            border-radius: 8px;
+            padding: 10px 16px;
+            cursor: pointer;
+            font-weight: 600;
+            transition: background 0.2s ease;
+        }
+        button:hover {
+            background: #234584;
+        }
+        button:disabled {
+            background: #97a7ce;
+            cursor: not-allowed;
+        }
+        .hidden {
+            display: none !important;
+        }
+        .app-layout {
+            display: grid;
+            grid-template-columns: 300px 1fr;
+            gap: 24px;
+        }
+        .sidebar {
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+        .profile-info {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+        .logout-btn {
+            margin-top: 10px;
+        }
+        .small-btn {
+            padding: 6px 10px;
+            font-size: 12px;
+        }
+        .danger-btn,
+        .logout-btn {
+            background: #ef5350;
+        }
+        .danger-btn:hover,
+        .logout-btn:hover {
+            background: #c62828;
+        }
+        .list-container {
+            max-height: 200px;
+            overflow-y: auto;
+            border: 1px solid #e0e6f6;
+            border-radius: 8px;
+            padding: 8px;
+        }
+        .friend-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 10px;
+            border-radius: 8px;
+            cursor: pointer;
+            margin-bottom: 6px;
+            transition: background 0.2s ease;
+        }
+        .friend-item:hover {
+            background: #f1f4ff;
+        }
+        .friend-item .friend-label {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+        }
+        .friend-item .friend-username {
+            font-size: 12px;
+            opacity: 0.7;
+        }
+        .friend-item button {
+            margin-left: 12px;
+        }
+        .friend-item.active {
+            background: #e0e6f6;
+            color: #2e5aac;
+            font-weight: 600;
+        }
+        .friend-item.unread::after {
+            content: "●";
+            color: #ef5350;
+            font-size: 12px;
+            margin-left: 6px;
+        }
+        .chat-card {
+            display: flex;
+            flex-direction: column;
+            height: 600px;
+        }
+        .chat-header {
+            font-weight: 600;
+            margin-bottom: 16px;
+        }
+        .chat-window {
+            flex: 1;
+            border: 1px solid #d5dff4;
+            border-radius: 12px;
+            background: #fdfdff;
+            padding: 16px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .message {
+            max-width: 70%;
+            padding: 10px 14px;
+            border-radius: 16px;
+            line-height: 1.5;
+            display: inline-block;
+        }
+        .message.system {
+            align-self: center;
+            background: #fdf0d5;
+            color: #8f5a1d;
+        }
+        .message.self {
+            align-self: flex-end;
+            background: #2e5aac;
+            color: #fff;
+        }
+        .message.other {
+            align-self: flex-start;
+            background: #fff;
+            border: 1px solid #d5dff4;
+        }
+        .message small {
+            display: block;
+            margin-top: 4px;
+            opacity: 0.7;
+            font-size: 12px;
+        }
+        .chat-controls {
+            margin-top: 18px;
+            display: flex;
+            gap: 12px;
+        }
+        .chat-controls input {
+            flex: 1;
+            margin: 0;
+        }
+        .system-banner {
+            margin-top: 24px;
+            padding: 12px 16px;
+            border-radius: 10px;
+            background: #fffce8;
+            color: #8f5a1d;
+        }
+        .system-banner strong {
+            display: block;
+            margin-bottom: 6px;
+        }
+        .pending-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 8px;
+            border-radius: 6px;
+            margin-bottom: 6px;
+            background: #f5f8ff;
+        }
+        .pending-item button {
+            padding: 6px 10px;
+        }
+        .action-group {
+            display: flex;
+            gap: 8px;
+        }
+        .secondary-btn {
+            background: #7894d2;
+        }
+        .secondary-btn:hover {
+            background: #5877bf;
+        }
+        @media (max-width: 960px) {
+            .app-layout {
+                grid-template-columns: 1fr;
+            }
+            .chat-card {
+                height: 520px;
+            }
+        }
+    </style>
+</head>
+<body>
+<main>
+    <h1>Netty WebSocket 多用户好友聊天</h1>
+
+    <section id="auth-section" class="card">
+        <div class="auth-container">
+            <form id="login-form" class="auth-card">
+                <h2>登录</h2>
+                <label for="login-username">用户名</label>
+                <input id="login-username" type="text" autocomplete="username" required>
+                <label for="login-password">密码</label>
+                <input id="login-password" type="password" autocomplete="current-password" required>
+                <button type="submit" style="width: 100%;">登录</button>
+            </form>
+            <form id="register-form" class="auth-card">
+                <h2>注册</h2>
+                <label for="register-username">用户名</label>
+                <input id="register-username" type="text" required>
+                <label for="register-password">密码</label>
+                <input id="register-password" type="password" required>
+                <label for="register-nickname">昵称</label>
+                <input id="register-nickname" type="text" placeholder="留空将使用用户名">
+                <button type="submit" style="width: 100%;">创建账号</button>
+            </form>
+        </div>
+    </section>
+
+    <section id="app-section" class="hidden">
+        <div class="app-layout">
+            <aside class="sidebar">
+                <div class="card">
+                    <div class="profile-info">
+                        <div>当前用户：<strong id="profile-username"></strong></div>
+                        <div>昵称：<span id="profile-nickname"></span></div>
+                        <button id="logout-button" class="logout-btn">退出登录</button>
+                    </div>
+                </div>
+                <div class="card">
+                    <h2>好友列表</h2>
+                    <div id="friend-list" class="list-container"></div>
+                </div>
+                <div class="card">
+                    <h2>好友申请</h2>
+                    <div id="pending-list" class="list-container"></div>
+                </div>
+                <div class="card">
+                    <h2>添加好友</h2>
+                    <form id="add-friend-form">
+                        <label for="add-friend-username">好友用户名</label>
+                        <input id="add-friend-username" type="text" required>
+                        <button type="submit" style="width: 100%;">发送申请</button>
+                    </form>
+                </div>
+            </aside>
+
+            <section class="card chat-card">
+                <div id="chat-header" class="chat-header">请选择好友开始聊天</div>
+                <div id="chat-window" class="chat-window"></div>
+                <div class="chat-controls">
+                    <input id="chat-input" type="text" placeholder="输入消息..." disabled>
+                    <button id="send-button" disabled>发送</button>
+                </div>
+            </section>
+        </div>
+    </section>
+
+    <div id="system-message" class="system-banner hidden">
+        <strong>系统消息</strong>
+        <div id="system-message-content"></div>
+    </div>
+</main>
+
+<script>
+    // 基础状态：保存当前登录信息、会话内容、未读好友列表
+    let authToken = null;
+    let currentUser = null;
+    let websocket = null;
+    let currentFriend = null;
+    const conversations = {};
+    const unreadFriends = new Set();
+    const SESSION_STORAGE_KEY = 'nettyChatSession';
+    let sessionCache = null;
+
+    function getStoredSession() {
+        if (sessionCache && sessionCache.accessToken && sessionCache.refreshToken) {
+            return sessionCache;
+        }
+        const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+        if (!raw) {
+            sessionCache = null;
+            return null;
+        }
+        try {
+            const parsed = JSON.parse(raw);
+            if (parsed && parsed.accessToken && parsed.refreshToken) {
+                sessionCache = parsed;
+                return sessionCache;
+            }
+        } catch (error) {
+            console.warn('无法解析存储的会话信息', error);
+        }
+        clearStoredSession();
+        return null;
+    }
+
+    function persistSession(session) {
+        sessionCache = {...session};
+        localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(sessionCache));
+    }
+
+    function clearStoredSession() {
+        sessionCache = null;
+        localStorage.removeItem(SESSION_STORAGE_KEY);
+    }
+
+    // DOM 引用
+    const authSection = document.getElementById('auth-section');
+    const appSection = document.getElementById('app-section');
+    const profileUsername = document.getElementById('profile-username');
+    const profileNickname = document.getElementById('profile-nickname');
+    const friendListEl = document.getElementById('friend-list');
+    const pendingListEl = document.getElementById('pending-list');
+    const chatWindowEl = document.getElementById('chat-window');
+    const chatHeaderEl = document.getElementById('chat-header');
+    const chatInput = document.getElementById('chat-input');
+    const sendButton = document.getElementById('send-button');
+    const systemBanner = document.getElementById('system-message');
+    const systemContent = document.getElementById('system-message-content');
+
+    /**
+     * 发送带有 token 的通用请求，确保每一个调用都携带鉴权信息。
+     */
+    async function apiRequest(path, options = {}, allowRetry = true) {
+        const headers = options.headers ? {...options.headers} : {};
+        headers['Content-Type'] = 'application/json';
+        if (authToken) {
+            headers['X-Auth-Token'] = authToken;
+        }
+        const response = await fetch(path, {
+            ...options,
+            headers
+        });
+        if (response.status === 401 && allowRetry && await tryRefreshToken()) {
+            return apiRequest(path, options, false);
+        }
+        let data;
+        try {
+            data = await response.json();
+        } catch (error) {
+            data = {message: '请求失败'};
+        }
+        if (!response.ok || data.success === false) {
+            throw new Error(data.message || '请求失败');
+        }
+        return data;
+    }
+
+    async function tryRefreshToken() {
+        const session = getStoredSession();
+        if (!session || !session.refreshToken) {
+            return false;
+        }
+        try {
+            const response = await fetch('/api/auth/refresh', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-Refresh-Token': session.refreshToken
+                },
+                body: JSON.stringify({refreshToken: session.refreshToken})
+            });
+            let data;
+            try {
+                data = await response.json();
+            } catch (error) {
+                data = null;
+            }
+            if (!response.ok || !data || data.success === false) {
+                clearStoredSession();
+                return false;
+            }
+            const payload = data.data || {};
+            const refreshedSession = {
+                accessToken: payload.accessToken,
+                accessTokenExpiresAt: payload.accessTokenExpiresAt,
+                refreshToken: payload.refreshToken,
+                refreshTokenExpiresAt: payload.refreshTokenExpiresAt,
+                username: payload.username || session.username,
+                nickname: payload.nickname || payload.username || session.nickname || session.username
+            };
+            persistSession(refreshedSession);
+            authToken = refreshedSession.accessToken;
+            return true;
+        } catch (error) {
+            console.warn('刷新令牌失败', error);
+            clearStoredSession();
+            return false;
+        }
+    }
+
+    /**
+     * 刷新系统消息提醒。
+     */
+    function showSystemMessage(message) {
+        if (!message) {
+            systemBanner.classList.add('hidden');
+            systemContent.textContent = '';
+            return;
+        }
+        systemContent.textContent = message;
+        systemBanner.classList.remove('hidden');
+        setTimeout(() => systemBanner.classList.add('hidden'), 4000);
+    }
+
+    /**
+     * 刷新好友列表界面。
+     */
+    function renderFriendList(friends) {
+        friendListEl.innerHTML = '';
+        if (!friends.length) {
+            friendListEl.textContent = '暂无好友，快去添加吧～';
+            return;
+        }
+        friends.forEach(friend => {
+            const item = document.createElement('div');
+            item.className = 'friend-item';
+            if (currentFriend === friend.username) {
+                item.classList.add('active');
+            }
+            if (unreadFriends.has(friend.username)) {
+                item.classList.add('unread');
+            }
+            const label = document.createElement('div');
+            label.className = 'friend-label';
+            label.innerHTML = `
+                <span>${friend.nickname}</span>
+                <span class="friend-username">@${friend.username}</span>
+            `;
+            const deleteBtn = document.createElement('button');
+            deleteBtn.type = 'button';
+            deleteBtn.className = 'danger-btn small-btn';
+            deleteBtn.textContent = '删除';
+            deleteBtn.onclick = async (event) => {
+                event.stopPropagation();
+                const displayName = friend.nickname || friend.username;
+                if (!window.confirm(`确认删除 ${displayName} 吗？`)) {
+                    return;
+                }
+                try {
+                    await apiRequest('/api/friends/delete', {
+                        method: 'DELETE',
+                        body: JSON.stringify({targetUsername: friend.username})
+                    });
+                    unreadFriends.delete(friend.username);
+                    delete conversations[friend.username];
+                    if (currentFriend === friend.username) {
+                        currentFriend = null;
+                        chatWindowEl.innerHTML = '';
+                        chatHeaderEl.textContent = '请选择好友开始聊天';
+                        chatInput.value = '';
+                        chatInput.disabled = true;
+                        sendButton.disabled = true;
+                    }
+                    showSystemMessage('好友已删除');
+                    await refreshFriendData();
+                } catch (error) {
+                    showSystemMessage(error.message);
+                }
+            };
+            item.appendChild(label);
+            item.appendChild(deleteBtn);
+            item.onclick = () => selectFriend(friend.username, friend.nickname);
+            friendListEl.appendChild(item);
+        });
+    }
+
+    /**
+     * 刷新好友申请列表。
+     */
+    function renderPendingList(pending) {
+        pendingListEl.innerHTML = '';
+        if (!pending.length) {
+            pendingListEl.textContent = '暂无待处理的好友申请';
+            return;
+        }
+        pending.forEach(friend => {
+            const item = document.createElement('div');
+            item.className = 'pending-item';
+            item.innerHTML = `
+                <div>
+                    <strong>${friend.nickname}</strong>
+                    <div style="font-size:12px;opacity:0.7;">@${friend.username}</div>
+                </div>
+                <div class="action-group">
+                    <button class="secondary-btn" data-username="${friend.username}" data-action="accept">同意</button>
+                    <button data-username="${friend.username}" data-action="reject">拒绝</button>
+                </div>
+            `;
+            item.querySelectorAll('button').forEach(btn => {
+                btn.onclick = async (e) => {
+                    const action = e.currentTarget.dataset.action;
+                    const username = e.currentTarget.dataset.username;
+                    try {
+                        await apiRequest(`/api/friends/${action}`, {
+                            method: 'POST',
+                            body: JSON.stringify({targetUsername: username})
+                        });
+                        showSystemMessage(action === 'accept' ? '已添加好友' : '已拒绝好友申请');
+                        await refreshFriendData();
+                    } catch (error) {
+                        showSystemMessage(error.message);
+                    }
+                };
+            });
+            pendingListEl.appendChild(item);
+        });
+    }
+
+    /**
+     * 选择好友并展示历史消息。
+     */
+    function selectFriend(username, nickname) {
+        currentFriend = username;
+        unreadFriends.delete(username);
+        chatHeaderEl.textContent = `正在与 ${nickname} (@${username}) 聊天`;
+        chatInput.disabled = false;
+        sendButton.disabled = false;
+        renderConversation(username);
+        refreshFriendData(); // 更新未读标记
+    }
+
+    /**
+     * 渲染当前会话窗口。
+     */
+    function renderConversation(friendUsername) {
+        const messages = conversations[friendUsername] || [];
+        chatWindowEl.innerHTML = '';
+        if (!messages.length) {
+            const hint = document.createElement('div');
+            hint.className = 'message system';
+            hint.textContent = '暂无聊天记录，先打个招呼吧～';
+            chatWindowEl.appendChild(hint);
+            return;
+        }
+        messages.forEach(msg => {
+            const bubble = document.createElement('div');
+            bubble.className = `message ${msg.role}`;
+            bubble.innerHTML = `
+                <div>${msg.content}</div>
+                <small>${formatTime(msg.timestamp)}</small>
+            `;
+            chatWindowEl.appendChild(bubble);
+        });
+        chatWindowEl.scrollTop = chatWindowEl.scrollHeight;
+    }
+
+    /**
+     * 将消息存入本地会话缓存。
+     */
+    function cacheMessage(friendUsername, role, content, timestamp) {
+        if (!conversations[friendUsername]) {
+            conversations[friendUsername] = [];
+        }
+        conversations[friendUsername].push({role, content, timestamp});
+        if (conversations[friendUsername].length > 200) {
+            conversations[friendUsername].shift();
+        }
+    }
+
+    /**
+     * 统一格式化时间。
+     */
+    function formatTime(timestamp) {
+        const date = new Date(timestamp);
+        return date.toLocaleString();
+    }
+
+    /**
+     * 建立 WebSocket 连接并注册事件。
+     */
+    function connectWebSocket() {
+        const wsUrl = `ws://${location.hostname}:8081/ws?token=${encodeURIComponent(authToken)}`;
+        websocket = new WebSocket(wsUrl);
+
+        websocket.onopen = () => {
+            showSystemMessage('WebSocket 连接已建立');
+        };
+
+        websocket.onmessage = (event) => {
+            try {
+                const payload = JSON.parse(event.data);
+                handleWebSocketMessage(payload);
+            } catch (error) {
+                console.error('解析消息失败', error, event.data);
+            }
+        };
+
+        websocket.onclose = () => {
+            showSystemMessage('WebSocket 已断开，请检查网络或重新登录');
+            chatInput.disabled = true;
+            sendButton.disabled = true;
+        };
+
+        websocket.onerror = (error) => {
+            console.error('WebSocket 出现错误', error);
+            showSystemMessage('WebSocket 发生错误，请稍后重试');
+        };
+    }
+
+    /**
+     * 处理 WebSocket 推送。
+     */
+    function handleWebSocketMessage(message) {
+        if (message.type === 'system') {
+            showSystemMessage(message.content);
+            return;
+        }
+        if (message.type === 'chat') {
+            const friend = message.from === currentUser.username ? message.to : message.from;
+            const role = message.from === currentUser.username ? 'self' : 'other';
+            cacheMessage(friend, role, message.content, message.timestamp);
+
+            if (currentFriend === friend) {
+                renderConversation(friend);
+            } else if (role === 'other') {
+                unreadFriends.add(friend);
+                refreshFriendData();
+            }
+        }
+    }
+
+    /**
+     * 刷新好友和申请数据。
+     */
+    async function refreshFriendData() {
+        try {
+            const [friendsResp, pendingResp] = await Promise.all([
+                apiRequest('/api/friends/list'),
+                apiRequest('/api/friends/pending')
+            ]);
+            renderFriendList(friendsResp.data);
+            renderPendingList(pendingResp.data);
+        } catch (error) {
+            showSystemMessage(error.message);
+        }
+    }
+
+    /**
+     * 登录成功后的初始化逻辑。
+     */
+    async function enterApp(session, options = {}) {
+        const sanitizedSession = {
+            accessToken: session.accessToken,
+            accessTokenExpiresAt: session.accessTokenExpiresAt,
+            refreshToken: session.refreshToken,
+            refreshTokenExpiresAt: session.refreshTokenExpiresAt,
+            username: session.username,
+            nickname: session.nickname || session.username
+        };
+        persistSession(sanitizedSession);
+
+        authToken = sanitizedSession.accessToken;
+        currentUser = {
+            username: sanitizedSession.username,
+            nickname: sanitizedSession.nickname
+        };
+        currentFriend = null;
+        profileUsername.textContent = currentUser.username;
+        profileNickname.textContent = currentUser.nickname;
+
+        if (websocket) {
+            websocket.close();
+            websocket = null;
+        }
+        chatWindowEl.innerHTML = '';
+        chatHeaderEl.textContent = '请选择好友开始聊天';
+        chatInput.value = '';
+        chatInput.disabled = true;
+        sendButton.disabled = true;
+        unreadFriends.clear();
+
+        authSection.classList.add('hidden');
+        appSection.classList.remove('hidden');
+
+        const {welcomeMessage = '登录成功，立即选择好友开始聊天'} = options;
+        if (welcomeMessage) {
+            showSystemMessage(welcomeMessage);
+        }
+
+        await refreshFriendData();
+        connectWebSocket();
+    }
+
+    /**
+     * 处理登录表单提交。
+     */
+    document.getElementById('login-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const username = document.getElementById('login-username').value.trim();
+        const password = document.getElementById('login-password').value.trim();
+        try {
+            const response = await apiRequest('/api/auth/login', {
+                method: 'POST',
+                body: JSON.stringify({username, password})
+            });
+            const payload = response.data || {};
+            const session = {
+                accessToken: payload.accessToken,
+                accessTokenExpiresAt: payload.accessTokenExpiresAt,
+                refreshToken: payload.refreshToken,
+                refreshTokenExpiresAt: payload.refreshTokenExpiresAt,
+                username: payload.username,
+                nickname: payload.nickname
+            };
+            if (!session.accessToken || !session.refreshToken || !session.username) {
+                throw new Error('登录响应缺少凭证');
+            }
+            await enterApp(session);
+        } catch (error) {
+            showSystemMessage(error.message);
+        }
+    });
+
+    /**
+     * 处理注册表单提交。
+     */
+    document.getElementById('register-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const username = document.getElementById('register-username').value.trim();
+        const password = document.getElementById('register-password').value.trim();
+        const nickname = document.getElementById('register-nickname').value.trim();
+        try {
+            await apiRequest('/api/auth/register', {
+                method: 'POST',
+                body: JSON.stringify({username, password, nickname})
+            });
+            showSystemMessage('注册成功，请使用新账号登录');
+        } catch (error) {
+            showSystemMessage(error.message);
+        }
+    });
+
+    /**
+     * 处理添加好友表单。
+     */
+    document.getElementById('add-friend-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const friendUsername = document.getElementById('add-friend-username').value.trim();
+        if (!friendUsername) {
+            return;
+        }
+        try {
+            await apiRequest('/api/friends/request', {
+                method: 'POST',
+                body: JSON.stringify({targetUsername: friendUsername})
+            });
+            document.getElementById('add-friend-username').value = '';
+            showSystemMessage('好友申请已发送');
+        } catch (error) {
+            showSystemMessage(error.message);
+        }
+    });
+
+    /**
+     * 处理发送聊天消息。
+     */
+    sendButton.addEventListener('click', () => {
+        const content = chatInput.value.trim();
+        if (!content || !websocket || websocket.readyState !== WebSocket.OPEN) {
+            return;
+        }
+        if (!currentFriend) {
+            showSystemMessage('请先选择好友');
+            return;
+        }
+        websocket.send(JSON.stringify({
+            type: 'chat',
+            to: currentFriend,
+            content
+        }));
+        chatInput.value = '';
+    });
+
+    chatInput.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            sendButton.click();
+        }
+    });
+
+    /**
+     * 退出登录，清空状态。
+     */
+    document.getElementById('logout-button').addEventListener('click', async () => {
+        try {
+            await apiRequest('/api/auth/logout', {method: 'POST'});
+        } catch (error) {
+            console.warn('退出登录失败', error);
+        } finally {
+            if (websocket) {
+                websocket.close();
+                websocket = null;
+            }
+            clearStoredSession();
+            authToken = null;
+            currentUser = null;
+            currentFriend = null;
+            Object.keys(conversations).forEach(key => delete conversations[key]);
+            unreadFriends.clear();
+            chatWindowEl.innerHTML = '';
+            chatHeaderEl.textContent = '请选择好友开始聊天';
+            chatInput.value = '';
+            chatInput.disabled = true;
+            sendButton.disabled = true;
+            appSection.classList.add('hidden');
+            authSection.classList.remove('hidden');
+            showSystemMessage('已退出登录');
+        }
+    });
+
+    async function restoreSessionFromStorage() {
+        const storedSession = getStoredSession();
+        if (!storedSession) {
+            return;
+        }
+        authToken = storedSession.accessToken;
+        try {
+            const meResponse = await apiRequest('/api/auth/me');
+            const profile = meResponse.data || {};
+            const latestSession = getStoredSession() || storedSession;
+            const session = {
+                ...latestSession,
+                username: profile.username || latestSession.username,
+                nickname: profile.nickname || latestSession.nickname || latestSession.username
+            };
+            await enterApp(session, {welcomeMessage: '欢迎回来，已恢复登录状态'});
+        } catch (error) {
+            console.warn('恢复登录状态失败', error);
+            authToken = null;
+            clearStoredSession();
+            showSystemMessage('登录状态已过期，请重新登录');
+        }
+    }
+
+    restoreSessionFromStorage();
+</script>
+</body>
+</html>
