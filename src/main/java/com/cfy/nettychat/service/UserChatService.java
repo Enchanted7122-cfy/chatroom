@@ -163,6 +163,15 @@ public class UserChatService {
                 .build();
     }
 
+    public List<ChatMessage> fetchEntireConversation(String requester, String friend) {
+        String normalizedRequester = normalizeUsername(requester, "用户名不能为空");
+        String normalizedFriend = normalizeUsername(friend, "好友不能为空");
+        ensureFriendship(normalizedRequester, normalizedFriend);
+
+        List<ChatMessageEntity> entities = loadEntireConversation(normalizedRequester, normalizedFriend);
+        return toChatMessages(entities);
+    }
+
     private void ensureFriendship(String user, String friend) {
         if (!userService.areFriends(user, friend)) {
             throw new BusinessException("对方尚未与你建立好友关系");
@@ -207,6 +216,12 @@ public class UserChatService {
         List<ChatMessageEntity> entities = chatMessageMapper.selectList(query);
         Collections.reverse(entities);
         return entities;
+    }
+
+    private List<ChatMessageEntity> loadEntireConversation(String requester, String friend) {
+        LambdaQueryWrapper<ChatMessageEntity> query = baseConversationQuery(requester, friend);
+        query.orderByAsc(ChatMessageEntity::getSentAt);
+        return chatMessageMapper.selectList(query);
     }
 
     private List<ChatMessageEntity> loadRecentMessages(String requester,

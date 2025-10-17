@@ -2,6 +2,9 @@ package com.cfy.nettychat.netty;
 
 import com.cfy.nettychat.entity.UserEntity;
 import com.cfy.nettychat.exception.BusinessException;
+import com.cfy.nettychat.dto.PrivateHistoryResponse;
+import com.cfy.nettychat.model.ChatHistoryFrame;
+import com.cfy.nettychat.model.ChatHistoryMode;
 import com.cfy.nettychat.model.ChatMessage;
 import com.cfy.nettychat.model.ChatPayload;
 import com.cfy.nettychat.service.ChatMessageService;
@@ -42,6 +45,8 @@ import java.util.stream.Stream;
 public class ChatHandler extends SimpleChannelInboundHandler<TextWebSocketFrame> {
 
     private static final AttributeKey<String> USERNAME_KEY = AttributeKey.valueOf("username");
+    private static final int DEFAULT_HISTORY_LIMIT = 50;
+    private static final int MAX_HISTORY_LIMIT = 200;
 
     private final ObjectMapper objectMapper;
     private final UserService userService;
@@ -105,6 +110,9 @@ public class ChatHandler extends SimpleChannelInboundHandler<TextWebSocketFrame>
             case "chat":
             case "private":
                 handlePrivateMessage(username, payload, channel);
+                break;
+            case "history":
+                handleHistoryRequest(username, payload, channel);
                 break;
             case "group":
                 handleGroupMessage(username, payload);
@@ -178,6 +186,43 @@ public class ChatHandler extends SimpleChannelInboundHandler<TextWebSocketFrame>
             }
         } catch (BusinessException ex) {
             sendSystemMessage(senderChannel, ex.getMessage());
+        }
+    }
+
+    /**
+     * Fetch ordered private chat history for a conversation and stream it back to the requester.
+     */
+    private void handleHistoryRequest(String requester, ChatPayload payload, Channel channel) throws JsonProcessingException {
+        try {
+            String friend = payload.getTo();
+            if (!StringUtils.hasText(friend)) {
+                sendSystemMessage(channel, "请选择聊天对象");
+                return;
+            }
+
+            int limit = resolveHistoryLimit(payload.getLimit());
+            ChatHistoryMode requestedMode = resolveHistoryMode(payload.getMode());
+            Long before = payload.getBefore();
+
+            PrivateHistoryResponse history = userChatService.fetchPrivateHistory(
+                    requester,
+                    friend,
+                    before,
+                    limit,
+                    requestedMode
+            );
+
+            ChatHistoryFrame frame = ChatHistoryFrame.builder()
+                    .friend(friend)
+                    .mode(history.getMode())
+                    .messages(history.getMessages() != null ? history.getMessages() : Collections.emptyList())
+                    .hasMore(history.isHasMore())
+                    .nextCursor(history.getNextCursor())
+                    .totalCount(history.getTotalCount())
+                    .build();
+            sendHistoryFrame(channel, frame);
+        } catch (BusinessException ex) {
+            sendSystemMessage(channel, ex.getMessage());
         }
     }
 
@@ -275,6 +320,11 @@ public class ChatHandler extends SimpleChannelInboundHandler<TextWebSocketFrame>
         channel.writeAndFlush(new TextWebSocketFrame(text));
     }
 
+    private void sendHistoryFrame(Channel channel, ChatHistoryFrame frame) throws JsonProcessingException {
+        String text = objectMapper.writeValueAsString(frame);
+        channel.writeAndFlush(new TextWebSocketFrame(text));
+    }
+
     private void respondAndClose(ChannelHandlerContext ctx, String reason) {
         try {
             ChatMessage message = new ChatMessage(
@@ -290,6 +340,21 @@ public class ChatHandler extends SimpleChannelInboundHandler<TextWebSocketFrame>
         } finally {
             ctx.close();
         }
+    }
+
+    private int resolveHistoryLimit(Integer requestedLimit) {
+        if (requestedLimit == null) {
+            return DEFAULT_HISTORY_LIMIT;
+        }
+        int sanitized = Math.max(requestedLimit, 1);
+        return Math.min(sanitized, MAX_HISTORY_LIMIT);
+    }
+
+    private ChatHistoryMode resolveHistoryMode(String modeText) {
+        if (!StringUtils.hasText(modeText)) {
+            return ChatHistoryMode.ALL;
+        }
+        return ChatHistoryMode.fromNullableString(modeText);
     }
 }
 

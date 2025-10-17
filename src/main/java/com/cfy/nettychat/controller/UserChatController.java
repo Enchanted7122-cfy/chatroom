@@ -27,6 +27,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
+
 /**
  * 用户聊天 REST 接口
  */
@@ -101,6 +103,20 @@ public class UserChatController {
                 historyMode
         );
         return ApiResponse.success(history);
+    }
+
+    /**
+     * 查询好友完整的聊天记录（按时间升序返回）。
+     */
+    @GetMapping("/private/{friendUsername}/all")
+    public ApiResponse<List<ChatMessage>> loadFullPrivateHistory(@RequestHeader(value = "X-Auth-Token", required = false) String headerToken,
+                                                                 @CookieValue(value = AuthTokenCookies.ACCESS_TOKEN_COOKIE, required = false) String cookieToken,
+                                                                 @PathVariable String friendUsername) {
+        String token = AuthTokenCookies.resolveToken(headerToken, cookieToken);
+        UserEntity user = userService.requireUserByToken(token);
+        log.info("User {} loading FULL chat history with {}", user.getUsername(), friendUsername);
+        List<ChatMessage> messages = userChatService.fetchEntireConversation(user.getUsername(), friendUsername);
+        return ApiResponse.success(messages);
     }
 
     private void pushToWebSocketPeers(ChatMessage message) {

@@ -574,14 +574,51 @@
     /**
      * 选择好友并展示历史消息。
      */
-    function selectFriend(username, nickname) {
+    async function selectFriend(username, nickname) {
         currentFriend = username;
         unreadFriends.delete(username);
-        chatHeaderEl.textContent = `正在与 ${nickname} (@${username}) 聊天`;
+        const displayName = nickname || username;
+        chatHeaderEl.textContent = `正在与 ${displayName} (@${username}) 聊天`;
         chatInput.disabled = false;
         sendButton.disabled = false;
+
+        chatWindowEl.innerHTML = '';
+        const loading = document.createElement('div');
+        loading.className = 'message system';
+        loading.textContent = '正在加载聊天记录...';
+        chatWindowEl.appendChild(loading);
+        try {
+            await loadFullConversation(username);
+        } catch (error) {
+            chatWindowEl.innerHTML = '';
+            showSystemMessage(error.message);
+            return;
+        }
+
         renderConversation(username);
         refreshFriendData(); // 更新未读标记
+    }
+
+    /**
+     * 通过 REST 接口拉取完整的聊天记录。
+     */
+    async function loadFullConversation(friendUsername) {
+        if (!currentUser || !currentUser.username) {
+            throw new Error('尚未登录，无法加载历史消息');
+        }
+        const encodedFriend = encodeURIComponent(friendUsername);
+        const response = await apiRequest(`/api/chat/private/${encodedFriend}/all`);
+        const rawMessages = Array.isArray(response.data) ? response.data : [];
+        const normalized = rawMessages
+            .filter(msg => msg && typeof msg === 'object')
+            .filter(msg => !msg.type || msg.type === 'chat')
+            .map(msg => {
+                const role = msg.from === currentUser.username ? 'self' : 'other';
+                const timestamp = Number.isFinite(msg.timestamp) ? msg.timestamp : Number(msg.timestamp) || Date.now();
+                return {role, content: msg.content || '', timestamp};
+            })
+            .sort((a, b) => a.timestamp - b.timestamp);
+        conversations[friendUsername] = normalized;
     }
 
     /**

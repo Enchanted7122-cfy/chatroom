@@ -7,19 +7,35 @@ import lombok.Data;
  */
 @Data
 public class ChatPayload {
+
     /**
-     * 消息类型，例如 chat、group、system 等。
+     * 消息类型，例如 chat、group、history、system。
      */
     private String type;
 
     /**
-     * 目标用户，仅用于私聊消息。
+     * 目标用户，仅用于私聊消息及历史查询。
      */
     private String to;
 
     /**
-     * 消息正文。
+     * 消息正文（私聊发送时使用）。
      */
     private String content;
+
+    /**
+     * 历史消息查询时使用的时间游标（只返回早于该时间戳的记录）。
+     */
+    private Long before;
+
+    /**
+     * 历史消息查询时所需的条数上限。
+     */
+    private Integer limit;
+
+    /**
+     * 历史消息查询模式，默认返回全部（all）。
+     */
+    private String mode;
 }
 
