@@ -51,7 +51,7 @@ public class UserChatService {
         ensureFriendship(sender, target);
 
         long timestamp = System.currentTimeMillis();
-        chatMessageService.recordMessage("private", sender, target, content, timestamp);
+        chatMessageService.recordMessage("private", sender, target, null, content, timestamp);
         log.debug("User {} sent private message to {}", sender, target);
         return new ChatMessage("chat", sender, target, content, timestamp);
     }

@@ -43,6 +43,12 @@ public class ChatMessageEntity {
     private String receiver;
 
     /**
+     * 群聊消息所属的群 ID，私聊消息为空。
+     */
+    @TableField("group_id")
+    private Long groupId;
+
+    /**
      * 消息内容。
      */
     private String content;

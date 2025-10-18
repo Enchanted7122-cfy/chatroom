@@ -120,6 +120,7 @@ public class FriendController {
         return ApiResponse.successMessage("已拒绝好友申请");
     }
 
+
     private Map<String, Object> buildUserProfile(String username, UserEntity source) {
         Map<String, Object> profile = new HashMap<>();
         profile.put("username", username);

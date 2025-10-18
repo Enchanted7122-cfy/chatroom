@@ -22,23 +22,27 @@ public class ChatMessageService {
      * 持久化聊天消息，自动填充基础字段。
      */
     @Transactional
-    public void recordMessage(String messageType,
-                              String sender,
-                              String receiver,
-                              String content,
-                              long timestamp) {
+    public ChatMessageEntity recordMessage(String messageType,
+                                           String sender,
+                                           String receiver,
+                                           Long groupId,
+                                           String content,
+                                           long timestamp) {
         log.debug("Persisting chat message type={} sender={} receiver={}", messageType, sender, receiver);
         String normalizedReceiver = StringUtils.hasText(receiver) ? receiver : null;
-        Boolean unreadFlag = normalizedReceiver != null ? Boolean.FALSE : null;
+        boolean isPrivate = "private".equalsIgnoreCase(messageType);
+        Boolean unreadFlag = isPrivate ? Boolean.FALSE : null;
         ChatMessageEntity entity = ChatMessageEntity.builder()
                 .messageType(messageType)
                 .sender(sender)
                 .receiver(normalizedReceiver)
+                .groupId(groupId)
                 .content(content)
                 .sentAt(timestamp)
                 .readFlag(unreadFlag)
                 .build();
         chatMessageMapper.insert(entity);
         log.trace("Chat message persisted with id={}", entity.getId());
+        return entity;
     }
 }

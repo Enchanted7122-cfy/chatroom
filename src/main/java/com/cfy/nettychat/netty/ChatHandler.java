@@ -1,16 +1,20 @@
 package com.cfy.nettychat.netty;
 
+import com.cfy.nettychat.dto.GroupHistoryResponse;
+import com.cfy.nettychat.dto.GroupUnreadMessagesResponse;
+import com.cfy.nettychat.dto.PrivateHistoryResponse;
+import com.cfy.nettychat.dto.UnreadMessagesResponse;
 import com.cfy.nettychat.entity.UserEntity;
 import com.cfy.nettychat.exception.BusinessException;
-import com.cfy.nettychat.dto.PrivateHistoryResponse;
 import com.cfy.nettychat.model.ChatHistoryFrame;
 import com.cfy.nettychat.model.ChatHistoryMode;
 import com.cfy.nettychat.model.ChatMessage;
 import com.cfy.nettychat.model.ChatPayload;
-import com.cfy.nettychat.service.ChatMessageService;
+import com.cfy.nettychat.model.GroupHistoryFrame;
+import com.cfy.nettychat.model.GroupMessageDispatch;
+import com.cfy.nettychat.service.GroupChatService;
 import com.cfy.nettychat.service.UserChatService;
 import com.cfy.nettychat.service.UserService;
-import com.cfy.nettychat.dto.UnreadMessagesResponse;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.netty.channel.Channel;
@@ -50,8 +54,8 @@ public class ChatHandler extends SimpleChannelInboundHandler<TextWebSocketFrame>
 
     private final ObjectMapper objectMapper;
     private final UserService userService;
-    private final ChatMessageService chatMessageService;
     private final UserChatService userChatService;
+    private final GroupChatService groupChatService;
 
     @Override
     public void handlerAdded(ChannelHandlerContext ctx) throws Exception {
@@ -162,6 +166,14 @@ public class ChatHandler extends SimpleChannelInboundHandler<TextWebSocketFrame>
                     sendMessage(channel, offlineMessage);
                 }
             }
+
+            GroupUnreadMessagesResponse unreadGroupMessages = groupChatService.fetchUnreadGroupMessages(user.getUsername(), null, 200);
+            if (unreadGroupMessages.getTotal() > 0 && unreadGroupMessages.getMessages() != null) {
+                log.info("Delivering {} unread group messages to {}", unreadGroupMessages.getTotal(), user.getUsername());
+                for (ChatMessage offlineGroupMessage : unreadGroupMessages.getMessages()) {
+                    sendMessage(channel, offlineGroupMessage);
+                }
+            }
         } catch (BusinessException ex) {
             log.warn("Handshake authentication failed: {}", ex.getMessage());
             respondAndClose(ctx, ex.getMessage());
@@ -194,15 +206,36 @@ public class ChatHandler extends SimpleChannelInboundHandler<TextWebSocketFrame>
      */
     private void handleHistoryRequest(String requester, ChatPayload payload, Channel channel) throws JsonProcessingException {
         try {
-            String friend = payload.getTo();
-            if (!StringUtils.hasText(friend)) {
-                sendSystemMessage(channel, "请选择聊天对象");
-                return;
-            }
-
             int limit = resolveHistoryLimit(payload.getLimit());
             ChatHistoryMode requestedMode = resolveHistoryMode(payload.getMode());
             Long before = payload.getBefore();
+
+            Long groupId = payload.getGroupId();
+            if (groupId != null && groupId > 0) {
+                GroupHistoryResponse history = groupChatService.fetchGroupHistory(
+                        requester,
+                        groupId,
+                        before,
+                        limit,
+                        requestedMode
+                );
+                GroupHistoryFrame frame = GroupHistoryFrame.builder()
+                        .groupId(groupId)
+                        .mode(history.getMode())
+                        .messages(history.getMessages() != null ? history.getMessages() : Collections.emptyList())
+                        .hasMore(history.isHasMore())
+                        .nextCursor(history.getNextCursor())
+                        .totalCount(history.getTotalCount())
+                        .build();
+                sendGroupHistoryFrame(channel, frame);
+                return;
+            }
+
+            String friend = payload.getTo();
+            if (!StringUtils.hasText(friend)) {
+                sendSystemMessage(channel, "请先选择好友");
+                return;
+            }
 
             PrivateHistoryResponse history = userChatService.fetchPrivateHistory(
                     requester,
@@ -226,30 +259,42 @@ public class ChatHandler extends SimpleChannelInboundHandler<TextWebSocketFrame>
         }
     }
 
+
     /**
      * Broadcast group messages to all online users and persist them.
      */
     private void handleGroupMessage(String fromUsername, ChatPayload payload) throws JsonProcessingException {
+        Channel senderChannel = NioWebSocketHolder.getChannel(fromUsername);
         if (!StringUtils.hasText(payload.getContent())) {
-            Channel senderChannel = NioWebSocketHolder.getChannel(fromUsername);
             if (senderChannel != null) {
                 sendSystemMessage(senderChannel, "消息格式存在问题");
             }
             return;
         }
-        long timestamp = System.currentTimeMillis();
-        ChatMessage message = new ChatMessage(
-                "group",
-                fromUsername,
-                null,
-                payload.getContent(),
-                timestamp
-        );
-        chatMessageService.recordMessage("group", fromUsername, null, payload.getContent(), timestamp);
-
-        String text = objectMapper.writeValueAsString(message);
-        NioWebSocketHolder.CHANNEL_GROUP.writeAndFlush(new TextWebSocketFrame(text));
+        Long groupId = payload.getGroupId();
+        if (groupId == null || groupId <= 0) {
+            if (senderChannel != null) {
+                sendSystemMessage(senderChannel, "请选择有效的群聊");
+            }
+            return;
+        }
+        try {
+            GroupMessageDispatch dispatch = groupChatService.sendGroupMessage(fromUsername, groupId, payload.getContent());
+            ChatMessage message = dispatch.getMessage();
+            String textPayload = objectMapper.writeValueAsString(message);
+            for (String member : dispatch.getRecipients()) {
+                Channel memberChannel = NioWebSocketHolder.getChannel(member);
+                if (memberChannel != null) {
+                    memberChannel.writeAndFlush(new TextWebSocketFrame(textPayload));
+                }
+            }
+        } catch (BusinessException ex) {
+            if (senderChannel != null) {
+                sendSystemMessage(senderChannel, ex.getMessage());
+            }
+        }
     }
+
 
     /**
      * Parse client JSON payload.
@@ -320,10 +365,17 @@ public class ChatHandler extends SimpleChannelInboundHandler<TextWebSocketFrame>
         channel.writeAndFlush(new TextWebSocketFrame(text));
     }
 
+
     private void sendHistoryFrame(Channel channel, ChatHistoryFrame frame) throws JsonProcessingException {
         String text = objectMapper.writeValueAsString(frame);
         channel.writeAndFlush(new TextWebSocketFrame(text));
     }
+
+    private void sendGroupHistoryFrame(Channel channel, GroupHistoryFrame frame) throws JsonProcessingException {
+        String text = objectMapper.writeValueAsString(frame);
+        channel.writeAndFlush(new TextWebSocketFrame(text));
+    }
+
 
     private void respondAndClose(ChannelHandlerContext ctx, String reason) {
         try {

@@ -319,14 +319,14 @@ public class UserService {
 
     private String normalize(String text) {
         if (text == null) {
-            throw new BusinessException("用户名不能为?");
+            throw new BusinessException("用户名不能为空");
         }
         return text.trim();
     }
 
     private String normalizeTarget(String username) {
         if (!StringUtils.hasText(username)) {
-            throw new BusinessException("目标用户名不能为?");
+            throw new BusinessException("目标用户名不能为空");
         }
         return username.trim();
     }
@@ -338,7 +338,7 @@ public class UserService {
 
     private void ensureUserExists(String username) {
         if (!userExists(username)) {
-            throw new BusinessException("用户不存?");
+            throw new BusinessException("用户不存在");
         }
     }
 

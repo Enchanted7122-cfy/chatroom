@@ -147,11 +147,51 @@
             color: #2e5aac;
             font-weight: 600;
         }
+        .group-item.active {
+            background: #e0e6f6;
+            color: #2e5aac;
+            font-weight: 600;
+        }
         .friend-item.unread::after {
-            content: "●";
+            content: "未读";
             color: #ef5350;
             font-size: 12px;
             margin-left: 6px;
+        }
+        .group-item.unread::after {
+            content: "未读";
+            color: #ef5350;
+            font-size: 12px;
+            margin-left: 6px;
+        }
+        .group-item,
+        .invitation-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 8px;
+            border-radius: 6px;
+            margin-bottom: 6px;
+            background: #f3f6ff;
+        }
+        .group-item strong {
+            display: block;
+            font-size: 14px;
+        }
+        .group-meta {
+            font-size: 12px;
+            opacity: 0.7;
+        }
+        .empty-text {
+            color: #7c889f;
+            font-size: 14px;
+            padding: 10px 0;
+            text-align: center;
+        }
+        .section-subtitle {
+            margin: 12px 0 6px;
+            font-size: 14px;
+            color: #3d4d6d;
         }
         .chat-card {
             display: flex;
@@ -194,6 +234,13 @@
             align-self: flex-start;
             background: #fff;
             border: 1px solid #d5dff4;
+        }
+        .message .group-sender {
+            display: block;
+            font-size: 12px;
+            font-weight: 600;
+            opacity: 0.7;
+            margin-bottom: 4px;
         }
         .message small {
             display: block;
@@ -299,6 +346,27 @@
                     <div id="pending-list" class="list-container"></div>
                 </div>
                 <div class="card">
+                    <h2>群聊列表</h2>
+                    <div id="group-list" class="list-container"></div>
+                </div>
+                <div class="card">
+                    <h2>群聊邀请</h2>
+                    <div class="section-subtitle">收到的邀请</div>
+                    <div id="group-invitations-incoming" class="list-container"></div>
+                    <div class="section-subtitle">我发出的邀请</div>
+                    <div id="group-invitations-outgoing" class="list-container"></div>
+                </div>
+                <div class="card">
+                    <h2>发起群聊</h2>
+                    <form id="group-invite-form">
+                        <label for="group-name-input">群聊名称</label>
+                        <input id="group-name-input" type="text" required>
+                        <label for="group-target-username">邀请用户名</label>
+                        <input id="group-target-username" type="text" required>
+                        <button type="submit" style="width: 100%;">发送邀请</button>
+                    </form>
+                </div>
+                <div class="card">
                     <h2>添加好友</h2>
                     <form id="add-friend-form">
                         <label for="add-friend-username">好友用户名</label>
@@ -309,7 +377,7 @@
             </aside>
 
             <section class="card chat-card">
-                <div id="chat-header" class="chat-header">请选择好友开始聊天</div>
+                <div id="chat-header" class="chat-header">请选择聊天对象</div>
                 <div id="chat-window" class="chat-window"></div>
                 <div class="chat-controls">
                     <input id="chat-input" type="text" placeholder="输入消息..." disabled>
@@ -331,8 +399,15 @@
     let currentUser = null;
     let websocket = null;
     let currentFriend = null;
+    let currentGroupId = null;
+    let currentConversationType = null;
     const conversations = {};
+    const groupConversations = {};
     const unreadFriends = new Set();
+    const unreadGroups = new Set();
+    let groupSummaries = [];
+    let incomingGroupInvites = [];
+    let outgoingGroupInvites = [];
     const SESSION_STORAGE_KEY = 'nettyChatSession';
     let sessionCache = null;
 
@@ -375,12 +450,18 @@
     const profileNickname = document.getElementById('profile-nickname');
     const friendListEl = document.getElementById('friend-list');
     const pendingListEl = document.getElementById('pending-list');
+    const groupListEl = document.getElementById('group-list');
+    const groupIncomingListEl = document.getElementById('group-invitations-incoming');
+    const groupOutgoingListEl = document.getElementById('group-invitations-outgoing');
     const chatWindowEl = document.getElementById('chat-window');
     const chatHeaderEl = document.getElementById('chat-header');
     const chatInput = document.getElementById('chat-input');
     const sendButton = document.getElementById('send-button');
     const systemBanner = document.getElementById('system-message');
     const systemContent = document.getElementById('system-message-content');
+    const groupInviteForm = document.getElementById('group-invite-form');
+    const groupNameInput = document.getElementById('group-name-input');
+    const groupTargetInput = document.getElementById('group-target-username');
 
     /**
      * 发送带有 token 的通用请求，确保每一个调用都携带鉴权信息。
@@ -509,9 +590,11 @@
                     unreadFriends.delete(friend.username);
                     delete conversations[friend.username];
                     if (currentFriend === friend.username) {
+                        currentConversationType = null;
                         currentFriend = null;
+                        currentGroupId = null;
                         chatWindowEl.innerHTML = '';
-                        chatHeaderEl.textContent = '请选择好友开始聊天';
+                        chatHeaderEl.textContent = '请选择聊天对象';
                         chatInput.value = '';
                         chatInput.disabled = true;
                         sendButton.disabled = true;
@@ -572,10 +655,168 @@
     }
 
     /**
+     * 渲染用户所在的群聊列表。
+     */
+    function renderGroupList(groups) {
+        groupSummaries = Array.isArray(groups) ? groups : [];
+        const validGroupIds = new Set(groupSummaries.map(group => group.id));
+        Array.from(unreadGroups).forEach(id => {
+            if (!validGroupIds.has(id)) {
+                unreadGroups.delete(id);
+            }
+        });
+        groupListEl.innerHTML = '';
+        if (!groupSummaries.length) {
+            groupListEl.innerHTML = '<div class="empty-text">暂无群聊</div>';
+            return;
+        }
+        groupSummaries.forEach(group => {
+            const item = document.createElement('div');
+            item.className = 'group-item';
+            if (currentConversationType === 'group' && currentGroupId === group.id) {
+                item.classList.add('active');
+            }
+            if (unreadGroups.has(group.id)) {
+                item.classList.add('unread');
+            }
+            const info = document.createElement('div');
+            info.innerHTML = `
+                <strong>${group.groupName}</strong>
+                <div class="group-meta">成员 ${group.memberCount || 0} · 群主 ${group.ownerUsername}</div>
+            `;
+            const actions = document.createElement('div');
+            actions.className = 'action-group';
+            const chatBtn = document.createElement('button');
+            chatBtn.type = 'button';
+            chatBtn.className = 'small-btn';
+            chatBtn.textContent = '进入聊天';
+            chatBtn.onclick = (event) => {
+                event.stopPropagation();
+                selectGroup(group);
+            };
+            const detailBtn = document.createElement('button');
+            detailBtn.type = 'button';
+            detailBtn.className = 'secondary-btn small-btn';
+            detailBtn.textContent = '查看成员';
+            detailBtn.onclick = (event) => {
+                event.stopPropagation();
+                showGroupMembers(group.id, group.groupName);
+            };
+            actions.appendChild(chatBtn);
+            actions.appendChild(detailBtn);
+            item.appendChild(info);
+            item.appendChild(actions);
+            item.onclick = () => selectGroup(group);
+            groupListEl.appendChild(item);
+        });
+    }
+
+    /**
+     * 渲染收到的群聊邀请。
+     */
+    function renderIncomingGroupInvites(invitations) {
+        incomingGroupInvites = Array.isArray(invitations) ? invitations : [];
+        groupIncomingListEl.innerHTML = '';
+        if (!incomingGroupInvites.length) {
+            groupIncomingListEl.innerHTML = '<div class="empty-text">暂无新的邀请</div>';
+            return;
+        }
+        incomingGroupInvites.forEach(invite => {
+            const item = document.createElement('div');
+            item.className = 'invitation-item';
+            item.innerHTML = `
+                <div>
+                    <strong>${invite.groupName}</strong>
+                    <div class="group-meta">来自 ${invite.inviterUsername}</div>
+                </div>
+            `;
+            const actions = document.createElement('div');
+            actions.className = 'action-group';
+            const acceptBtn = document.createElement('button');
+            acceptBtn.type = 'button';
+            acceptBtn.className = 'secondary-btn small-btn';
+            acceptBtn.textContent = '同意';
+            acceptBtn.onclick = () => handleGroupInvitationAction(invite.id, 'accept');
+            const rejectBtn = document.createElement('button');
+            rejectBtn.type = 'button';
+            rejectBtn.className = 'small-btn';
+            rejectBtn.textContent = '拒绝';
+            rejectBtn.onclick = () => handleGroupInvitationAction(invite.id, 'reject');
+            actions.appendChild(acceptBtn);
+            actions.appendChild(rejectBtn);
+            item.appendChild(actions);
+            groupIncomingListEl.appendChild(item);
+        });
+    }
+
+    /**
+     * 渲染自己发出的群聊邀请。
+     */
+    function renderOutgoingGroupInvites(invitations) {
+        outgoingGroupInvites = Array.isArray(invitations) ? invitations : [];
+        groupOutgoingListEl.innerHTML = '';
+        if (!outgoingGroupInvites.length) {
+            groupOutgoingListEl.innerHTML = '<div class="empty-text">暂无待处理邀请</div>';
+            return;
+        }
+        outgoingGroupInvites.forEach(invite => {
+            const item = document.createElement('div');
+            item.className = 'invitation-item';
+            item.innerHTML = `
+                <div>
+                    <strong>${invite.groupName}</strong>
+                    <div class="group-meta">等待 ${invite.inviteeUsername} 处理</div>
+                </div>
+            `;
+            groupOutgoingListEl.appendChild(item);
+        });
+    }
+
+    /**
+     * 处理建群邀请的同意或拒绝。
+     */
+    async function handleGroupInvitationAction(invitationId, action) {
+        if (!invitationId || !action) {
+            return;
+        }
+        try {
+            const endpoint = `/api/groups/invitations/${invitationId}/${action}`;
+            await apiRequest(endpoint, {method: 'POST'});
+            showSystemMessage(action === 'accept' ? '已加入新群聊' : '已拒绝建群邀请');
+            await refreshFriendData();
+        } catch (error) {
+            showSystemMessage(error.message);
+        }
+    }
+
+    /**
+     * 查看群成员列表。
+     */
+    async function showGroupMembers(groupId, groupName) {
+        if (!groupId) {
+            return;
+        }
+        try {
+            const response = await apiRequest(`/api/groups/${groupId}/members`);
+            const members = response.data || [];
+            if (!members.length) {
+                showSystemMessage('暂时没有成员信息');
+                return;
+            }
+            const text = members.map(member => `${member.username}（${member.role}）`).join('，');
+            alert(`${groupName} 的成员：\n${text}`);
+        } catch (error) {
+            showSystemMessage(error.message);
+        }
+    }
+
+    /**
      * 选择好友并展示历史消息。
      */
     async function selectFriend(username, nickname) {
+        currentConversationType = 'friend';
         currentFriend = username;
+        currentGroupId = null;
         unreadFriends.delete(username);
         const displayName = nickname || username;
         chatHeaderEl.textContent = `正在与 ${displayName} (@${username}) 聊天`;
@@ -595,8 +836,39 @@
             return;
         }
 
-        renderConversation(username);
+        renderFriendConversation(username);
         refreshFriendData(); // 更新未读标记
+    }
+
+
+    async function selectGroup(group) {
+        if (!group || !group.id) {
+            return;
+        }
+        currentConversationType = 'group';
+        currentFriend = null;
+        currentGroupId = group.id;
+        unreadGroups.delete(group.id);
+        const displayName = group.groupName || `群聊 ${group.id}`;
+        chatHeaderEl.textContent = `正在群聊 ${displayName}`;
+        chatInput.disabled = false;
+        sendButton.disabled = false;
+
+        chatWindowEl.innerHTML = '';
+        const loading = document.createElement('div');
+        loading.className = 'message system';
+        loading.textContent = '正在加载群聊记录...';
+        chatWindowEl.appendChild(loading);
+        try {
+            await loadGroupConversation(group.id);
+        } catch (error) {
+            chatWindowEl.innerHTML = '';
+            showSystemMessage(error.message);
+            return;
+        }
+
+        renderGroupConversation(group.id);
+        renderGroupList(groupSummaries);
     }
 
     /**
@@ -621,10 +893,30 @@
         conversations[friendUsername] = normalized;
     }
 
+
+    async function loadGroupConversation(groupId) {
+        if (!currentUser || !currentUser.username) {
+            throw new Error('尚未登录，无法加载群聊记录');
+        }
+        const response = await apiRequest(`/api/chat/group/${groupId}/history?mode=ALL&limit=200`);
+        const payload = response.data || {};
+        const rawMessages = Array.isArray(payload.messages) ? payload.messages : [];
+        const normalized = rawMessages
+            .filter(msg => msg && typeof msg === 'object')
+            .filter(msg => !msg.type || msg.type === 'group')
+            .map(msg => {
+                const role = msg.from === currentUser.username ? 'self' : 'other';
+                const timestamp = Number.isFinite(msg.timestamp) ? msg.timestamp : Number(msg.timestamp) || Date.now();
+                return {role, from: msg.from || 'system', content: msg.content || '', timestamp};
+            })
+            .sort((a, b) => a.timestamp - b.timestamp);
+        groupConversations[groupId] = normalized;
+    }
+
     /**
      * 渲染当前会话窗口。
      */
-    function renderConversation(friendUsername) {
+    function renderFriendConversation(friendUsername) {
         const messages = conversations[friendUsername] || [];
         chatWindowEl.innerHTML = '';
         if (!messages.length) {
@@ -646,16 +938,51 @@
         chatWindowEl.scrollTop = chatWindowEl.scrollHeight;
     }
 
+
+    function renderGroupConversation(groupId) {
+        const messages = groupConversations[groupId] || [];
+        chatWindowEl.innerHTML = '';
+        if (!messages.length) {
+            const hint = document.createElement('div');
+            hint.className = 'message system';
+            hint.textContent = '暂无群聊记录，快来发言吧～';
+            chatWindowEl.appendChild(hint);
+            return;
+        }
+        messages.forEach(msg => {
+            const bubble = document.createElement('div');
+            bubble.className = `message ${msg.role}`;
+            const senderName = msg.role === 'self' ? '我' : (msg.from || '未知');
+            bubble.innerHTML = `
+                <div class="group-sender">${senderName}</div>
+                <div>${msg.content}</div>
+                <small>${formatTime(msg.timestamp)}</small>
+            `;
+            chatWindowEl.appendChild(bubble);
+        });
+        chatWindowEl.scrollTop = chatWindowEl.scrollHeight;
+    }
+
     /**
      * 将消息存入本地会话缓存。
      */
-    function cacheMessage(friendUsername, role, content, timestamp) {
+    function cacheFriendMessage(friendUsername, role, content, timestamp) {
         if (!conversations[friendUsername]) {
             conversations[friendUsername] = [];
         }
         conversations[friendUsername].push({role, content, timestamp});
         if (conversations[friendUsername].length > 200) {
             conversations[friendUsername].shift();
+        }
+    }
+
+    function cacheGroupMessage(groupId, role, fromUser, content, timestamp) {
+        if (!groupConversations[groupId]) {
+            groupConversations[groupId] = [];
+        }
+        groupConversations[groupId].push({role, from: fromUser, content, timestamp});
+        if (groupConversations[groupId].length > 200) {
+            groupConversations[groupId].shift();
         }
     }
 
@@ -710,15 +1037,106 @@
         if (message.type === 'chat') {
             const friend = message.from === currentUser.username ? message.to : message.from;
             const role = message.from === currentUser.username ? 'self' : 'other';
-            cacheMessage(friend, role, message.content, message.timestamp);
+            cacheFriendMessage(friend, role, message.content, message.timestamp);
 
-            if (currentFriend === friend) {
-                renderConversation(friend);
+            if (currentConversationType === 'friend' && currentFriend === friend) {
+                renderFriendConversation(friend);
             } else if (role === 'other') {
                 unreadFriends.add(friend);
                 refreshFriendData();
             }
+            return;
         }
+        if (message.type === 'group') {
+            const groupId = message.groupId;
+            if (!groupId) {
+                return;
+            }
+            const role = message.from === currentUser.username ? 'self' : 'other';
+            cacheGroupMessage(groupId, role, message.from, message.content, message.timestamp);
+            if (currentConversationType === 'group' && currentGroupId === groupId) {
+                renderGroupConversation(groupId);
+            } else if (role === 'other') {
+                unreadGroups.add(groupId);
+                renderGroupList(groupSummaries);
+            }
+            return;
+        }
+        if (message.type === 'group_history') {
+            const groupId = message.groupId;
+            if (!groupId) {
+                return;
+            }
+            const rawMessages = Array.isArray(message.messages) ? message.messages : [];
+            const normalized = rawMessages
+                .filter(msg => msg && typeof msg === 'object')
+                .map(msg => {
+                    const role = msg.from === currentUser.username ? 'self' : 'other';
+                    const timestamp = Number.isFinite(msg.timestamp) ? msg.timestamp : Number(msg.timestamp) || Date.now();
+                    return {role, from: msg.from || 'system', content: msg.content || '', timestamp};
+                })
+                .sort((a, b) => a.timestamp - b.timestamp);
+            groupConversations[groupId] = normalized;
+            if (currentConversationType === 'group' && currentGroupId === groupId) {
+                renderGroupConversation(groupId);
+            }
+            return;
+        }
+        if (message.type === 'group_invitation') {
+            handleGroupInvitationNotification(message);
+            return;
+        }
+    }
+
+    /**
+     * WebSocket 推送的建群邀请通知。
+     */
+    function handleGroupInvitationNotification(message) {
+        if (!message) {
+            return;
+        }
+        const invitation = message.invitation || {};
+        const group = message.group || {};
+        const action = message.action || 'updated';
+        const groupName = group.groupName || invitation.groupName || '群聊';
+        const inviter = invitation.inviterUsername || '好友';
+        const invitee = invitation.inviteeUsername || '';
+        let tip;
+        switch (action) {
+            case 'created':
+                if (invitee && currentUser && invitee === currentUser.username) {
+                    tip = `收到来自 ${inviter} 的建群邀请：${groupName}`;
+                } else if (currentUser && inviter === currentUser.username) {
+                    tip = `建群邀请已发送给 ${invitee}`;
+                } else {
+                    tip = `${inviter} 发起了群聊邀请：${groupName}`;
+                }
+                break;
+            case 'accepted':
+                if (invitee && currentUser && invitee === currentUser.username) {
+                    tip = `已加入群聊 ${groupName}`;
+                } else if (currentUser && inviter === currentUser.username) {
+                    tip = `${invitee} 已加入群聊 ${groupName}`;
+                } else {
+                    tip = `${invitee} 接受了群聊邀请 ${groupName}`;
+                }
+                break;
+            case 'rejected':
+                if (invitee && currentUser && invitee === currentUser.username) {
+                    tip = `已拒绝加入群聊 ${groupName}`;
+                } else if (currentUser && inviter === currentUser.username) {
+                    tip = `${invitee} 拒绝加入群聊 ${groupName}`;
+                } else {
+                    tip = `${invitee} 拒绝了群聊邀请 ${groupName}`;
+                }
+                break;
+            default:
+                tip = '建群邀请状态已更新';
+        }
+        if (tip) {
+            showSystemMessage(tip);
+        }
+        refreshFriendData();
     }
 
     /**
@@ -726,12 +1144,18 @@
      */
     async function refreshFriendData() {
         try {
-            const [friendsResp, pendingResp] = await Promise.all([
+            const [friendsResp, pendingResp, groupListResp, incomingGroupResp, outgoingGroupResp] = await Promise.all([
                 apiRequest('/api/friends/list'),
-                apiRequest('/api/friends/pending')
+                apiRequest('/api/friends/pending'),
+                apiRequest('/api/groups/list'),
+                apiRequest('/api/groups/invitations/pending'),
+                apiRequest('/api/groups/invitations/outgoing')
             ]);
-            renderFriendList(friendsResp.data);
-            renderPendingList(pendingResp.data);
+            renderFriendList(friendsResp.data || []);
+            renderPendingList(pendingResp.data || []);
+            renderGroupList(groupListResp.data || []);
+            renderIncomingGroupInvites(incomingGroupResp.data || []);
+            renderOutgoingGroupInvites(outgoingGroupResp.data || []);
         } catch (error) {
             showSystemMessage(error.message);
         }
@@ -756,7 +1180,9 @@
             username: sanitizedSession.username,
             nickname: sanitizedSession.nickname
         };
+        currentConversationType = null;
         currentFriend = null;
+        currentGroupId = null;
         profileUsername.textContent = currentUser.username;
         profileNickname.textContent = currentUser.nickname;
 
@@ -765,16 +1191,19 @@
             websocket = null;
         }
         chatWindowEl.innerHTML = '';
-        chatHeaderEl.textContent = '请选择好友开始聊天';
+        chatHeaderEl.textContent = '请选择聊天对象';
         chatInput.value = '';
         chatInput.disabled = true;
         sendButton.disabled = true;
         unreadFriends.clear();
+        unreadGroups.clear();
+        Object.keys(conversations).forEach(key => delete conversations[key]);
+        Object.keys(groupConversations).forEach(key => delete groupConversations[key]);
 
         authSection.classList.add('hidden');
         appSection.classList.remove('hidden');
 
-        const {welcomeMessage = '登录成功，立即选择好友开始聊天'} = options;
+        const {welcomeMessage = '登录成功，立即选择聊天对象开始交流'} = options;
         if (welcomeMessage) {
             showSystemMessage(welcomeMessage);
         }
@@ -854,6 +1283,33 @@
     });
 
     /**
+     * 处理建群邀请表单。
+     */
+    groupInviteForm.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const groupName = groupNameInput.value.trim();
+        const targetUsername = groupTargetInput.value.trim();
+        if (!groupName || !targetUsername) {
+            return;
+        }
+        try {
+            await apiRequest('/api/groups/invite', {
+                method: 'POST',
+                body: JSON.stringify({
+                    groupName,
+                    targetUsername
+                })
+            });
+            groupNameInput.value = '';
+            groupTargetInput.value = '';
+            showSystemMessage('建群邀请已发送');
+            await refreshFriendData();
+        } catch (error) {
+            showSystemMessage(error.message);
+        }
+    });
+
+    /**
      * 处理发送聊天消息。
      */
     sendButton.addEventListener('click', () => {
@@ -861,15 +1317,30 @@
         if (!content || !websocket || websocket.readyState !== WebSocket.OPEN) {
             return;
         }
-        if (!currentFriend) {
-            showSystemMessage('请先选择好友');
+        if (currentConversationType === 'friend') {
+            if (!currentFriend) {
+                showSystemMessage('请先选择好友');
+                return;
+            }
+            websocket.send(JSON.stringify({
+                type: 'chat',
+                to: currentFriend,
+                content
+            }));
+        } else if (currentConversationType === 'group') {
+            if (!currentGroupId) {
+                showSystemMessage('请选择群聊');
+                return;
+            }
+            websocket.send(JSON.stringify({
+                type: 'group',
+                groupId: currentGroupId,
+                content
+            }));
+        } else {
+            showSystemMessage('请选择聊天对象');
             return;
         }
-        websocket.send(JSON.stringify({
-            type: 'chat',
-            to: currentFriend,
-            content
-        }));
         chatInput.value = '';
     });
 
@@ -896,11 +1367,21 @@
             clearStoredSession();
             authToken = null;
             currentUser = null;
+            currentConversationType = null;
             currentFriend = null;
+            currentGroupId = null;
             Object.keys(conversations).forEach(key => delete conversations[key]);
+            Object.keys(groupConversations).forEach(key => delete groupConversations[key]);
             unreadFriends.clear();
+            unreadGroups.clear();
+            groupSummaries = [];
+            incomingGroupInvites = [];
+            outgoingGroupInvites = [];
+            groupListEl.innerHTML = '';
+            groupIncomingListEl.innerHTML = '';
+            groupOutgoingListEl.innerHTML = '';
             chatWindowEl.innerHTML = '';
-            chatHeaderEl.textContent = '请选择好友开始聊天';
+            chatHeaderEl.textContent = '请选择聊天对象';
             chatInput.value = '';
             chatInput.disabled = true;
             sendButton.disabled = true;

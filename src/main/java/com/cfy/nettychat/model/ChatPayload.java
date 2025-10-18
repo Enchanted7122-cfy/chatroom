@@ -19,6 +19,11 @@ public class ChatPayload {
     private String to;
 
     /**
+     * 群聊消息或历史查询目标群 ID。
+     */
+    private Long groupId;
+
+    /**
      * 消息正文（私聊发送时使用）。
      */
     private String content;
@@ -38,4 +43,3 @@ public class ChatPayload {
      */
     private String mode;
 }
-

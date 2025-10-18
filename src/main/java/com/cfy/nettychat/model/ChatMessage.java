@@ -1,13 +1,11 @@
 package com.cfy.nettychat.model;
 
-import lombok.AllArgsConstructor;
 import lombok.Data;
 
 /**
  * WebSocket 服务端下发给客户端的标准消息体。
  */
 @Data
-@AllArgsConstructor
 public class ChatMessage {
 
     /**
@@ -34,5 +32,23 @@ public class ChatMessage {
      * 时间戳（毫秒）。
      */
     private long timestamp;
+
+    /**
+     * 群聊消息所属的群 ID，私聊消息为空。
+     */
+    private Long groupId;
+
+    public ChatMessage(String type, String from, String to, String content, long timestamp) {
+        this(type, from, to, content, timestamp, null);
+    }
+
+    public ChatMessage(String type, String from, String to, String content, long timestamp, Long groupId) {
+        this.type = type;
+        this.from = from;
+        this.to = to;
+        this.content = content;
+        this.timestamp = timestamp;
+        this.groupId = groupId;
+    }
 }
 
