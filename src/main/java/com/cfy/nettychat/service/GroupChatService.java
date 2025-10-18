@@ -1,0 +1,420 @@
+package com.cfy.nettychat.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.cfy.nettychat.dto.GroupHistoryResponse;
+import com.cfy.nettychat.dto.GroupUnreadMessagesResponse;
+import com.cfy.nettychat.entity.ChatMessageEntity;
+import com.cfy.nettychat.entity.GroupEntity;
+import com.cfy.nettychat.entity.GroupMemberEntity;
+import com.cfy.nettychat.entity.GroupMessageReceiptEntity;
+import com.cfy.nettychat.exception.BusinessException;
+import com.cfy.nettychat.mapper.ChatMessageMapper;
+import com.cfy.nettychat.mapper.GroupMapper;
+import com.cfy.nettychat.mapper.GroupMemberMapper;
+import com.cfy.nettychat.mapper.GroupMessageReceiptMapper;
+import com.cfy.nettychat.model.ChatHistoryMode;
+import com.cfy.nettychat.model.ChatMessage;
+import com.cfy.nettychat.model.GroupMessageDispatch;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+
+/**
+ * 群聊消息发送、历史查询、未读提醒等业务逻辑。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class GroupChatService {
+
+    private static final int MAX_HISTORY_LIMIT = 200;
+    private static final long RECENT_WINDOW_MILLIS = TimeUnit.DAYS.toMillis(1);
+
+    private final UserService userService;
+    private final GroupMapper groupMapper;
+    private final GroupMemberMapper groupMemberMapper;
+    private final ChatMessageService chatMessageService;
+    private final ChatMessageMapper chatMessageMapper;
+    private final GroupMessageReceiptMapper groupMessageReceiptMapper;
+
+    /**
+     * 发送群聊消息并生成未读回执。
+     */
+    @Transactional
+    public GroupMessageDispatch sendGroupMessage(String senderUsername,
+                                                 Long groupId,
+                                                 String rawContent) {
+        String sender = normalizeUsername(senderUsername, "发送者不能为空");
+        Long resolvedGroupId = requireGroupId(groupId);
+        String content = normalizeContent(rawContent);
+
+        ensureUserExists(sender);
+        GroupEntity group = requireGroup(resolvedGroupId);
+        ensureGroupMember(sender, resolvedGroupId);
+
+        long timestamp = System.currentTimeMillis();
+        ChatMessageEntity entity = chatMessageService.recordMessage(
+                "group",
+                sender,
+                null,
+                resolvedGroupId,
+                content,
+                timestamp
+        );
+        ChatMessage message = new ChatMessage("group", sender, null, content, timestamp, resolvedGroupId);
+
+        List<GroupMemberEntity> members = groupMemberMapper.selectList(
+                Wrappers.<GroupMemberEntity>lambdaQuery()
+                        .eq(GroupMemberEntity::getGroupId, resolvedGroupId)
+        );
+        if (members.isEmpty()) {
+            log.warn("Group {} has no members when sending message, skipping receipts", resolvedGroupId);
+            return new GroupMessageDispatch(message, Collections.singletonList(sender));
+        }
+        createUnreadReceipts(entity.getId(), sender, members);
+        List<String> recipients = members.stream()
+                .map(GroupMemberEntity::getMemberUsername)
+                .collect(Collectors.toCollection(ArrayList::new));
+        return new GroupMessageDispatch(message, recipients);
+    }
+
+    /**
+     * 查询群聊历史记录。
+     */
+    public GroupHistoryResponse fetchGroupHistory(String requester,
+                                                  Long groupId,
+                                                  Long before,
+                                                  int limit,
+                                                  ChatHistoryMode requestedMode) {
+        String normalizedRequester = normalizeUsername(requester, "用户名不能为空");
+        ensureUserExists(normalizedRequester);
+        Long resolvedGroupId = requireGroupId(groupId);
+        ensureGroupMember(normalizedRequester, resolvedGroupId);
+
+        int pageSize = Math.min(Math.max(limit, 1), MAX_HISTORY_LIMIT);
+        ChatHistoryMode mode = requestedMode != null ? requestedMode : ChatHistoryMode.RECENT;
+
+        long totalCount = countGroupMessages(resolvedGroupId);
+        if (totalCount == 0) {
+            return GroupHistoryResponse.builder()
+                    .groupId(resolvedGroupId)
+                    .mode(mode)
+                    .messages(Collections.emptyList())
+                    .hasMore(false)
+                    .nextCursor(null)
+                    .totalCount(0L)
+                    .build();
+        }
+
+        List<ChatMessage> messages;
+        boolean hasMore;
+        ChatHistoryMode effectiveMode = mode;
+
+        if (mode == ChatHistoryMode.ALL || totalCount <= pageSize) {
+            List<ChatMessageEntity> entities = loadLatestMessages(resolvedGroupId, before, pageSize);
+            messages = toChatMessages(entities);
+            hasMore = hasMoreAllMode(resolvedGroupId, before, entities, totalCount);
+            effectiveMode = ChatHistoryMode.ALL;
+        } else {
+            long windowStart = resolveRecentWindowStart(before);
+            List<ChatMessageEntity> recentEntities = loadRecentMessages(resolvedGroupId, before, pageSize, windowStart);
+            if (recentEntities.isEmpty()) {
+                List<ChatMessageEntity> fallback = loadLatestMessages(resolvedGroupId, before, pageSize);
+                messages = toChatMessages(fallback);
+                hasMore = hasMoreAllMode(resolvedGroupId, before, fallback, totalCount);
+                effectiveMode = ChatHistoryMode.ALL;
+            } else {
+                messages = toChatMessages(recentEntities);
+                long recentCount = countRecentMessages(resolvedGroupId, before, windowStart);
+                boolean truncatedRecent = recentCount > recentEntities.size();
+                boolean hasOlder = hasOlderThanRecentWindow(resolvedGroupId, before, recentEntities, windowStart, totalCount, recentCount);
+                hasMore = truncatedRecent || hasOlder;
+            }
+        }
+
+        Long nextCursor = messages.isEmpty() ? null : messages.get(0).getTimestamp();
+        return GroupHistoryResponse.builder()
+                .groupId(resolvedGroupId)
+                .mode(effectiveMode)
+                .messages(messages)
+                .hasMore(hasMore)
+                .nextCursor(nextCursor)
+                .totalCount(totalCount)
+                .build();
+    }
+
+    /**
+     * 拉取群聊未读消息，并在返回前标记为已读。
+     */
+    @Transactional
+    public GroupUnreadMessagesResponse fetchUnreadGroupMessages(String username,
+                                                                Long groupId,
+                                                                int limit) {
+        String normalizedUsername = normalizeUsername(username, "用户名不能为空");
+        ensureUserExists(normalizedUsername);
+        int pageSize = Math.min(Math.max(limit, 1), MAX_HISTORY_LIMIT);
+
+        LambdaQueryWrapper<GroupMessageReceiptEntity> query = Wrappers.<GroupMessageReceiptEntity>lambdaQuery()
+                .eq(GroupMessageReceiptEntity::getMemberUsername, normalizedUsername)
+                .eq(GroupMessageReceiptEntity::getReadFlag, false);
+        if (groupId != null && groupId > 0) {
+            Long resolvedGroupId = requireGroupId(groupId);
+            ensureGroupMember(normalizedUsername, resolvedGroupId);
+            query.inSql(GroupMessageReceiptEntity::getMessageId,
+                    "SELECT id FROM chat_messages WHERE group_id = " + resolvedGroupId);
+        }
+        query.orderByAsc(GroupMessageReceiptEntity::getMessageId)
+                .last("LIMIT " + pageSize);
+
+        List<GroupMessageReceiptEntity> receipts = groupMessageReceiptMapper.selectList(query);
+        if (receipts.isEmpty()) {
+            return GroupUnreadMessagesResponse.builder()
+                    .messages(Collections.emptyList())
+                    .total(0L)
+                    .build();
+        }
+
+        List<Long> messageIds = receipts.stream()
+                .map(GroupMessageReceiptEntity::getMessageId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toList());
+        if (messageIds.isEmpty()) {
+            return GroupUnreadMessagesResponse.builder()
+                    .messages(Collections.emptyList())
+                    .total(0L)
+                    .build();
+        }
+
+        List<ChatMessageEntity> entities = chatMessageMapper.selectBatchIds(messageIds);
+        if (entities == null) {
+            entities = Collections.emptyList();
+        }
+        entities.sort(Comparator.comparingLong(ChatMessageEntity::getSentAt));
+        List<ChatMessage> messages = toChatMessages(entities);
+
+        markReceiptsRead(receipts.stream()
+                .map(GroupMessageReceiptEntity::getId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toList()));
+
+        return GroupUnreadMessagesResponse.builder()
+                .messages(messages)
+                .total(messages.size())
+                .build();
+    }
+
+    public List<String> listGroupMembers(Long groupId) {
+        Long resolvedGroupId = requireGroupId(groupId);
+        return groupMemberMapper.selectList(
+                Wrappers.<GroupMemberEntity>lambdaQuery()
+                        .eq(GroupMemberEntity::getGroupId, resolvedGroupId)
+        ).stream()
+                .map(GroupMemberEntity::getMemberUsername)
+                .collect(Collectors.toList());
+    }
+
+    private void createUnreadReceipts(Long messageId, String sender, List<GroupMemberEntity> members) {
+        if (messageId == null) {
+            return;
+        }
+        List<GroupMessageReceiptEntity> receipts = members.stream()
+                .map(member -> member.getMemberUsername())
+                .filter(username -> !username.equalsIgnoreCase(sender))
+                .map(username -> GroupMessageReceiptEntity.builder()
+                        .messageId(messageId)
+                        .memberUsername(username)
+                        .readFlag(Boolean.FALSE)
+                        .createdAt(LocalDateTime.now())
+                        .build())
+                .collect(Collectors.toList());
+        if (receipts.isEmpty()) {
+            return;
+        }
+        receipts.forEach(groupMessageReceiptMapper::insert);
+    }
+
+    private List<ChatMessage> toChatMessages(List<ChatMessageEntity> entities) {
+        if (entities == null || entities.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return entities.stream()
+                .map(entity -> new ChatMessage(
+                        "group",
+                        entity.getSender(),
+                        null,
+                        entity.getContent(),
+                        entity.getSentAt(),
+                        entity.getGroupId()
+                ))
+                .collect(Collectors.toList());
+    }
+
+    private void markReceiptsRead(List<Long> receiptIds) {
+        if (receiptIds == null || receiptIds.isEmpty()) {
+            return;
+        }
+        groupMessageReceiptMapper.update(
+                null,
+                Wrappers.<GroupMessageReceiptEntity>lambdaUpdate()
+                        .in(GroupMessageReceiptEntity::getId, receiptIds)
+                        .set(GroupMessageReceiptEntity::getReadFlag, true)
+                        .set(GroupMessageReceiptEntity::getReadAt, LocalDateTime.now())
+        );
+    }
+
+    private List<ChatMessageEntity> loadLatestMessages(Long groupId,
+                                                      Long before,
+                                                      int limit) {
+        LambdaQueryWrapper<ChatMessageEntity> query = baseGroupQuery(groupId);
+        if (before != null && before > 0) {
+            query.lt(ChatMessageEntity::getSentAt, before);
+        }
+        query.orderByDesc(ChatMessageEntity::getSentAt)
+                .last("LIMIT " + limit);
+        List<ChatMessageEntity> entities = chatMessageMapper.selectList(query);
+        Collections.reverse(entities);
+        return entities;
+    }
+
+    private List<ChatMessageEntity> loadRecentMessages(Long groupId,
+                                                       Long before,
+                                                       int limit,
+                                                       long windowStart) {
+        LambdaQueryWrapper<ChatMessageEntity> query = baseGroupQuery(groupId);
+        query.ge(ChatMessageEntity::getSentAt, windowStart);
+        if (before != null && before > 0) {
+            query.lt(ChatMessageEntity::getSentAt, before);
+        }
+        query.orderByDesc(ChatMessageEntity::getSentAt)
+                .last("LIMIT " + limit);
+        List<ChatMessageEntity> entities = chatMessageMapper.selectList(query);
+        Collections.reverse(entities);
+        return entities;
+    }
+
+    private long countGroupMessages(Long groupId) {
+        return chatMessageMapper.selectCount(baseGroupQuery(groupId));
+    }
+
+    private long countRecentMessages(Long groupId,
+                                     Long before,
+                                     long windowStart) {
+        LambdaQueryWrapper<ChatMessageEntity> query = baseGroupQuery(groupId);
+        query.ge(ChatMessageEntity::getSentAt, windowStart);
+        if (before != null && before > 0) {
+            query.lt(ChatMessageEntity::getSentAt, before);
+        }
+        return chatMessageMapper.selectCount(query);
+    }
+
+    private boolean hasMoreAllMode(Long groupId,
+                                   Long before,
+                                   List<ChatMessageEntity> entities,
+                                   long totalCount) {
+        if (entities.isEmpty()) {
+            return false;
+        }
+        if (before == null || before <= 0) {
+            return totalCount > entities.size();
+        }
+        long oldestTimestamp = entities.get(0).getSentAt();
+        return existsMessagesBefore(groupId, oldestTimestamp);
+    }
+
+    private boolean hasOlderThanRecentWindow(Long groupId,
+                                             Long before,
+                                             List<ChatMessageEntity> currentEntities,
+                                             long windowStart,
+                                             long totalCount,
+                                             long recentCount) {
+        if (currentEntities.isEmpty()) {
+            return false;
+        }
+        if (before != null && before > 0) {
+            long oldestTimestamp = currentEntities.get(0).getSentAt();
+            return existsMessagesBefore(groupId, oldestTimestamp);
+        }
+        boolean hasOlderThanWindow = totalCount > recentCount;
+        if (hasOlderThanWindow) {
+            return true;
+        }
+        long oldestTimestamp = currentEntities.get(0).getSentAt();
+        return oldestTimestamp > windowStart && existsMessagesBefore(groupId, oldestTimestamp);
+    }
+
+    private boolean existsMessagesBefore(Long groupId, long timestampExclusive) {
+        LambdaQueryWrapper<ChatMessageEntity> query = baseGroupQuery(groupId);
+        query.lt(ChatMessageEntity::getSentAt, timestampExclusive);
+        return chatMessageMapper.selectCount(query) > 0;
+    }
+
+    private LambdaQueryWrapper<ChatMessageEntity> baseGroupQuery(Long groupId) {
+        return Wrappers.<ChatMessageEntity>lambdaQuery()
+                .eq(ChatMessageEntity::getMessageType, "group")
+                .eq(ChatMessageEntity::getGroupId, groupId);
+    }
+
+    private long resolveRecentWindowStart(Long before) {
+        long referencePoint = before != null && before > 0 ? before : System.currentTimeMillis();
+        long windowStart = referencePoint - RECENT_WINDOW_MILLIS;
+        return Math.max(windowStart, 0);
+    }
+
+    private void ensureUserExists(String username) {
+        if (userService.findByUsername(username) == null) {
+            throw new BusinessException("用户不存在");
+        }
+    }
+
+    private void ensureGroupMember(String username, Long groupId) {
+        boolean member = groupMemberMapper.selectCount(
+                Wrappers.<GroupMemberEntity>lambdaQuery()
+                        .eq(GroupMemberEntity::getGroupId, groupId)
+                        .eq(GroupMemberEntity::getMemberUsername, username)
+        ) > 0;
+        if (!member) {
+            throw new BusinessException("仅群成员可以参与群聊");
+        }
+    }
+
+    private GroupEntity requireGroup(Long groupId) {
+        GroupEntity group = groupMapper.selectById(groupId);
+        if (group == null) {
+            throw new BusinessException("群聊不存在");
+        }
+        return group;
+    }
+
+    private String normalizeUsername(String username, String messageWhenBlank) {
+        if (!StringUtils.hasText(username)) {
+            throw new BusinessException(messageWhenBlank);
+        }
+        return username.trim();
+    }
+
+    private String normalizeContent(String content) {
+        if (!StringUtils.hasText(content)) {
+            throw new BusinessException("消息内容不能为空");
+        }
+        return content.trim();
+    }
+
+    private Long requireGroupId(Long groupId) {
+        if (groupId == null || groupId <= 0) {
+            throw new BusinessException("群聊 ID 非法");
+        }
+        return groupId;
+    }
+}
