@@ -1,8 +1,6 @@
 package com.cfy.nettychat.netty;
 
-import com.cfy.nettychat.dto.GroupHistoryResponse;
-import com.cfy.nettychat.dto.GroupUnreadMessagesResponse;
-import com.cfy.nettychat.dto.PrivateHistoryResponse;
+import com.cfy.nettychat.dto.ChatHistoryResponse;
 import com.cfy.nettychat.dto.UnreadMessagesResponse;
 import com.cfy.nettychat.entity.UserEntity;
 import com.cfy.nettychat.exception.BusinessException;
@@ -121,6 +119,15 @@ public class ChatHandler extends SimpleChannelInboundHandler<TextWebSocketFrame>
             case "group":
                 handleGroupMessage(username, payload);
                 break;
+            case "ack":
+                if ("chat".equals(payload.getMessageType())) {
+                    userChatService.acknowledgeMessage(username, payload.getMessageId());
+                } else if ("group".equals(payload.getMessageType())) {
+                    groupChatService.acknowledgeMessage(username, payload.getMessageId());
+                } else {
+                    sendSystemMessage(channel, "确认消息类型无效");
+                }
+                break;
             default:
                 sendSystemMessage(channel, "消息类型非法");
         }
@@ -167,7 +174,7 @@ public class ChatHandler extends SimpleChannelInboundHandler<TextWebSocketFrame>
                 }
             }
 
-            GroupUnreadMessagesResponse unreadGroupMessages = groupChatService.fetchUnreadGroupMessages(user.getUsername(), null, 200);
+            UnreadMessagesResponse unreadGroupMessages = groupChatService.fetchUnreadGroupMessages(user.getUsername(), null, 200);
             if (unreadGroupMessages.getTotal() > 0 && unreadGroupMessages.getMessages() != null) {
                 log.info("Delivering {} unread group messages to {}", unreadGroupMessages.getTotal(), user.getUsername());
                 for (ChatMessage offlineGroupMessage : unreadGroupMessages.getMessages()) {
@@ -212,7 +219,7 @@ public class ChatHandler extends SimpleChannelInboundHandler<TextWebSocketFrame>
 
             Long groupId = payload.getGroupId();
             if (groupId != null && groupId > 0) {
-                GroupHistoryResponse history = groupChatService.fetchGroupHistory(
+                ChatHistoryResponse history = groupChatService.fetchGroupHistory(
                         requester,
                         groupId,
                         before,
@@ -237,7 +244,7 @@ public class ChatHandler extends SimpleChannelInboundHandler<TextWebSocketFrame>
                 return;
             }
 
-            PrivateHistoryResponse history = userChatService.fetchPrivateHistory(
+            ChatHistoryResponse history = userChatService.fetchPrivateHistory(
                     requester,
                     friend,
                     before,

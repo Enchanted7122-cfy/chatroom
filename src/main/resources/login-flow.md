@@ -27,9 +27,14 @@ Redis 在 `spring.data.redis` 节点下配置，`RefreshTokenService` 会基于�
 | ---- | ---- | ---- | ------ | -------- |
 | 注册 | POST | `/api/auth/register` | `{ "username": "...", "password": "...", "nickname": "..." }` | 返回用户基本信息 |
 | 登录 | POST | `/api/auth/login` | `{ "username": "...", "password": "..." }` | `accessToken`, `refreshToken`, `username`, `nickname` |
+
 | 刷新 | POST | `/api/auth/refresh` | `{ "refreshToken": "..." }`（或仅依赖刷新令牌 Cookie） | 同登录响应 |
 | 查询当前用户 | GET | `/api/auth/me` | Header 或 Cookie 携带访问令牌 | `username`, `nickname` |
 | 注销 | POST | `/api/auth/logout` | Header 或 Cookie 携带访问/刷新令牌 | 操作结果 |
+
+聊天消息包含持久化的 `messageId`。客户端处理私聊或群聊 WebSocket 消息后发送
+`{"type":"ack","messageType":"chat","messageId":123}` 或将 `messageType` 设为 `group`。
+服务端只确认当前登录用户的消息；未确认的消息在下次连接时再次投递。客户端应按 `messageId` 去重。
 
 > 大多数业务接口（好友、聊天等）都会自动从请求头 **或** 浏览器 Cookie 中解析访问令牌，前端无需在刷新页面后手动恢复登录态。
 

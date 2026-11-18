@@ -2,7 +2,7 @@ package com.cfy.nettychat.controller;
 
 import com.cfy.nettychat.dto.ApiResponse;
 import com.cfy.nettychat.dto.PrivateChatCommand;
-import com.cfy.nettychat.dto.PrivateHistoryResponse;
+import com.cfy.nettychat.dto.ChatHistoryResponse;
 import com.cfy.nettychat.entity.UserEntity;
 import com.cfy.nettychat.dto.UnreadMessagesResponse;
 import com.cfy.nettychat.model.ChatHistoryMode;
@@ -85,7 +85,7 @@ public class UserChatController {
      * 查询好友私聊历史
      */
     @GetMapping("/private/{friendUsername}")
-    public ApiResponse<PrivateHistoryResponse> loadPrivateHistory(@RequestHeader(value = "X-Auth-Token", required = false) String headerToken,
+    public ApiResponse<ChatHistoryResponse> loadPrivateHistory(@RequestHeader(value = "X-Auth-Token", required = false) String headerToken,
                                                                   @CookieValue(value = AuthTokenCookies.ACCESS_TOKEN_COOKIE, required = false) String cookieToken,
                                                                   @PathVariable String friendUsername,
                                                                   @RequestParam(value = "before", required = false) Long before,
@@ -95,7 +95,7 @@ public class UserChatController {
         UserEntity user = userService.requireUserByToken(token);
         log.info("User {} loading chat history with {}", user.getUsername(), friendUsername);
         ChatHistoryMode historyMode = ChatHistoryMode.fromNullableString(mode);
-        PrivateHistoryResponse history = userChatService.fetchPrivateHistory(
+        ChatHistoryResponse history = userChatService.fetchPrivateHistory(
                 user.getUsername(),
                 friendUsername,
                 before,

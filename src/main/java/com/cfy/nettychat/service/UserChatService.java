@@ -2,7 +2,7 @@ package com.cfy.nettychat.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.cfy.nettychat.dto.PrivateHistoryResponse;
+import com.cfy.nettychat.dto.ChatHistoryResponse;
 import com.cfy.nettychat.dto.UnreadMessagesResponse;
 import com.cfy.nettychat.entity.ChatMessageEntity;
 import com.cfy.nettychat.exception.BusinessException;
@@ -16,7 +16,6 @@ import org.springframework.util.StringUtils;
 
 import java.util.Collections;
 import java.util.List;
-import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -51,15 +50,17 @@ public class UserChatService {
         ensureFriendship(sender, target);
 
         long timestamp = System.currentTimeMillis();
-        chatMessageService.recordMessage("private", sender, target, null, content, timestamp);
+        ChatMessageEntity entity = chatMessageService.recordMessage("private", sender, target, null, content, timestamp);
         log.debug("User {} sent private message to {}", sender, target);
-        return new ChatMessage("chat", sender, target, content, timestamp);
+        ChatMessage message = new ChatMessage("chat", sender, target, content, timestamp);
+        message.setMessageId(entity.getId());
+        return message;
     }
 
     /**
      * 查询好友私聊记录。默认优先返回 24 小时内的消息，同时附带是否还有更久历史的标记。
      */
-    public PrivateHistoryResponse fetchPrivateHistory(String requester,
+    public ChatHistoryResponse fetchPrivateHistory(String requester,
                                                       String friend,
                                                       Long before,
                                                       int limit,
@@ -73,7 +74,7 @@ public class UserChatService {
 
         long totalCount = countConversationMessages(normalizedRequester, normalizedFriend);
         if (totalCount == 0) {
-            return PrivateHistoryResponse.builder()
+            return ChatHistoryResponse.builder()
                     .mode(mode)
                     .messages(Collections.emptyList())
                     .hasMore(false)
@@ -109,7 +110,7 @@ public class UserChatService {
         }
 
         Long nextCursor = messages.isEmpty() ? null : messages.get(0).getTimestamp();
-        return PrivateHistoryResponse.builder()
+        return ChatHistoryResponse.builder()
                 .mode(effectiveMode)
                 .messages(messages)
                 .hasMore(hasMore)
@@ -119,7 +120,7 @@ public class UserChatService {
     }
 
     /**
-     * 拉取未读私聊消息，并将其标记为已读。
+     * 拉取未读私聊消息；客户端确认后才标记已读。
      */
     public UnreadMessagesResponse fetchUnreadMessages(String username,
                                                       String friendUsername,
@@ -150,17 +151,23 @@ public class UserChatService {
         }
 
         List<ChatMessage> messages = toChatMessages(entities);
-        markMessagesRead(
-                entities.stream()
-                        .map(ChatMessageEntity::getId)
-                        .filter(Objects::nonNull)
-                        .collect(Collectors.toList())
-        );
 
         return UnreadMessagesResponse.builder()
                 .messages(messages)
                 .total((long) messages.size())
                 .build();
+    }
+
+    public void acknowledgeMessage(String receiver, Long messageId) {
+        if (messageId == null || messageId <= 0) {
+            throw new BusinessException("消息 ID 无效");
+        }
+        chatMessageMapper.update(null, Wrappers.<ChatMessageEntity>lambdaUpdate()
+                .eq(ChatMessageEntity::getId, messageId)
+                .eq(ChatMessageEntity::getMessageType, "private")
+                .eq(ChatMessageEntity::getReceiver, normalizeUsername(receiver, "用户名不能为空"))
+                .eq(ChatMessageEntity::getReadFlag, false)
+                .set(ChatMessageEntity::getReadFlag, true));
     }
 
     public List<ChatMessage> fetchEntireConversation(String requester, String friend) {
@@ -311,25 +318,17 @@ public class UserChatService {
             return Collections.emptyList();
         }
         return entities.stream()
-                .map(entity -> new ChatMessage(
+                .map(entity -> {
+                    ChatMessage message = new ChatMessage(
                         "chat",
                         entity.getSender(),
                         entity.getReceiver(),
                         entity.getContent(),
                         entity.getSentAt()
-                ))
+                    );
+                    message.setMessageId(entity.getId());
+                    return message;
+                })
                 .collect(Collectors.toList());
-    }
-
-    private void markMessagesRead(List<Long> messageIds) {
-        if (messageIds == null || messageIds.isEmpty()) {
-            return;
-        }
-        chatMessageMapper.update(
-                null,
-                Wrappers.<ChatMessageEntity>lambdaUpdate()
-                        .in(ChatMessageEntity::getId, messageIds)
-                        .set(ChatMessageEntity::getReadFlag, true)
-        );
     }
 }

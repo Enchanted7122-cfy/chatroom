@@ -887,7 +887,7 @@
             .map(msg => {
                 const role = msg.from === currentUser.username ? 'self' : 'other';
                 const timestamp = Number.isFinite(msg.timestamp) ? msg.timestamp : Number(msg.timestamp) || Date.now();
-                return {role, content: msg.content || '', timestamp};
+                return {role, content: msg.content || '', timestamp, messageId: msg.messageId};
             })
             .sort((a, b) => a.timestamp - b.timestamp);
         conversations[friendUsername] = normalized;
@@ -907,7 +907,7 @@
             .map(msg => {
                 const role = msg.from === currentUser.username ? 'self' : 'other';
                 const timestamp = Number.isFinite(msg.timestamp) ? msg.timestamp : Number(msg.timestamp) || Date.now();
-                return {role, from: msg.from || 'system', content: msg.content || '', timestamp};
+                return {role, from: msg.from || 'system', content: msg.content || '', timestamp, messageId: msg.messageId};
             })
             .sort((a, b) => a.timestamp - b.timestamp);
         groupConversations[groupId] = normalized;
@@ -966,23 +966,36 @@
     /**
      * 将消息存入本地会话缓存。
      */
-    function cacheFriendMessage(friendUsername, role, content, timestamp) {
+    function cacheFriendMessage(friendUsername, role, content, timestamp, messageId) {
         if (!conversations[friendUsername]) {
             conversations[friendUsername] = [];
         }
-        conversations[friendUsername].push({role, content, timestamp});
+        if (messageId != null && conversations[friendUsername].some(msg => msg.messageId === messageId)) {
+            return;
+        }
+        conversations[friendUsername].push({role, content, timestamp, messageId});
         if (conversations[friendUsername].length > 200) {
             conversations[friendUsername].shift();
         }
     }
 
-    function cacheGroupMessage(groupId, role, fromUser, content, timestamp) {
+    function cacheGroupMessage(groupId, role, fromUser, content, timestamp, messageId) {
         if (!groupConversations[groupId]) {
             groupConversations[groupId] = [];
         }
-        groupConversations[groupId].push({role, from: fromUser, content, timestamp});
+        if (messageId != null && groupConversations[groupId].some(msg => msg.messageId === messageId)) {
+            return;
+        }
+        groupConversations[groupId].push({role, from: fromUser, content, timestamp, messageId});
         if (groupConversations[groupId].length > 200) {
             groupConversations[groupId].shift();
+        }
+    }
+
+    function acknowledgeMessage(message) {
+        if (message.messageId != null && message.from !== currentUser.username &&
+                websocket && websocket.readyState === WebSocket.OPEN) {
+            websocket.send(JSON.stringify({type: 'ack', messageType: message.type, messageId: message.messageId}));
         }
     }
 
@@ -1037,7 +1050,7 @@
         if (message.type === 'chat') {
             const friend = message.from === currentUser.username ? message.to : message.from;
             const role = message.from === currentUser.username ? 'self' : 'other';
-            cacheFriendMessage(friend, role, message.content, message.timestamp);
+            cacheFriendMessage(friend, role, message.content, message.timestamp, message.messageId);
 
             if (currentConversationType === 'friend' && currentFriend === friend) {
                 renderFriendConversation(friend);
@@ -1045,6 +1058,7 @@
                 unreadFriends.add(friend);
                 refreshFriendData();
             }
+            acknowledgeMessage(message);
             return;
         }
         if (message.type === 'group') {
@@ -1053,13 +1067,14 @@
                 return;
             }
             const role = message.from === currentUser.username ? 'self' : 'other';
-            cacheGroupMessage(groupId, role, message.from, message.content, message.timestamp);
+            cacheGroupMessage(groupId, role, message.from, message.content, message.timestamp, message.messageId);
             if (currentConversationType === 'group' && currentGroupId === groupId) {
                 renderGroupConversation(groupId);
             } else if (role === 'other') {
                 unreadGroups.add(groupId);
                 renderGroupList(groupSummaries);
             }
+            acknowledgeMessage(message);
             return;
         }
         if (message.type === 'group_history') {
@@ -1073,7 +1088,7 @@
                 .map(msg => {
                     const role = msg.from === currentUser.username ? 'self' : 'other';
                     const timestamp = Number.isFinite(msg.timestamp) ? msg.timestamp : Number(msg.timestamp) || Date.now();
-                    return {role, from: msg.from || 'system', content: msg.content || '', timestamp};
+                    return {role, from: msg.from || 'system', content: msg.content || '', timestamp, messageId: msg.messageId};
                 })
                 .sort((a, b) => a.timestamp - b.timestamp);
             groupConversations[groupId] = normalized;

@@ -42,4 +42,10 @@ public class ChatPayload {
      * 历史消息查询模式，默认返回全部（all）。
      */
     private String mode;
+
+    /** ack 消息对应的持久化消息 ID。 */
+    private Long messageId;
+
+    /** ack 对应 chat 或 group。 */
+    private String messageType;
 }

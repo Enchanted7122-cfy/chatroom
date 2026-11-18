@@ -2,8 +2,8 @@ package com.cfy.nettychat.controller;
 
 import com.cfy.nettychat.dto.ApiResponse;
 import com.cfy.nettychat.dto.GroupChatCommand;
-import com.cfy.nettychat.dto.GroupHistoryResponse;
-import com.cfy.nettychat.dto.GroupUnreadMessagesResponse;
+import com.cfy.nettychat.dto.ChatHistoryResponse;
+import com.cfy.nettychat.dto.UnreadMessagesResponse;
 import com.cfy.nettychat.entity.UserEntity;
 import com.cfy.nettychat.model.ChatHistoryMode;
 import com.cfy.nettychat.model.ChatMessage;
@@ -59,7 +59,7 @@ public class GroupChatController {
      * 查询群聊历史记录。
      */
     @GetMapping("/{groupId}/history")
-    public ApiResponse<GroupHistoryResponse> loadGroupHistory(@RequestHeader(value = "X-Auth-Token", required = false) String headerToken,
+    public ApiResponse<ChatHistoryResponse> loadGroupHistory(@RequestHeader(value = "X-Auth-Token", required = false) String headerToken,
                                                               @CookieValue(value = AuthTokenCookies.ACCESS_TOKEN_COOKIE, required = false) String cookieToken,
                                                               @PathVariable Long groupId,
                                                               @RequestParam(value = "before", required = false) Long before,
@@ -68,7 +68,7 @@ public class GroupChatController {
         String token = AuthTokenCookies.resolveToken(headerToken, cookieToken);
         UserEntity user = userService.requireUserByToken(token);
         ChatHistoryMode historyMode = ChatHistoryMode.fromNullableString(mode);
-        GroupHistoryResponse history = groupChatService.fetchGroupHistory(user.getUsername(), groupId, before, limit, historyMode);
+        ChatHistoryResponse history = groupChatService.fetchGroupHistory(user.getUsername(), groupId, before, limit, historyMode);
         return ApiResponse.success(history);
     }
 
@@ -76,13 +76,13 @@ public class GroupChatController {
      * 拉取群聊未读消息。
      */
     @GetMapping("/unread")
-    public ApiResponse<GroupUnreadMessagesResponse> loadUnreadGroupMessages(@RequestHeader(value = "X-Auth-Token", required = false) String headerToken,
+    public ApiResponse<UnreadMessagesResponse> loadUnreadGroupMessages(@RequestHeader(value = "X-Auth-Token", required = false) String headerToken,
                                                                             @CookieValue(value = AuthTokenCookies.ACCESS_TOKEN_COOKIE, required = false) String cookieToken,
                                                                             @RequestParam(value = "groupId", required = false) Long groupId,
                                                                             @RequestParam(value = "limit", defaultValue = "50") int limit) {
         String token = AuthTokenCookies.resolveToken(headerToken, cookieToken);
         UserEntity user = userService.requireUserByToken(token);
-        GroupUnreadMessagesResponse response = groupChatService.fetchUnreadGroupMessages(user.getUsername(), groupId, limit);
+        UnreadMessagesResponse response = groupChatService.fetchUnreadGroupMessages(user.getUsername(), groupId, limit);
         return ApiResponse.success(response);
     }
 

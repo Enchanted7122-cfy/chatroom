@@ -2,8 +2,8 @@ package com.cfy.nettychat.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.cfy.nettychat.dto.GroupHistoryResponse;
-import com.cfy.nettychat.dto.GroupUnreadMessagesResponse;
+import com.cfy.nettychat.dto.ChatHistoryResponse;
+import com.cfy.nettychat.dto.UnreadMessagesResponse;
 import com.cfy.nettychat.entity.ChatMessageEntity;
 import com.cfy.nettychat.entity.GroupEntity;
 import com.cfy.nettychat.entity.GroupMemberEntity;
@@ -74,6 +74,7 @@ public class GroupChatService {
                 timestamp
         );
         ChatMessage message = new ChatMessage("group", sender, null, content, timestamp, resolvedGroupId);
+        message.setMessageId(entity.getId());
 
         List<GroupMemberEntity> members = groupMemberMapper.selectList(
                 Wrappers.<GroupMemberEntity>lambdaQuery()
@@ -93,7 +94,7 @@ public class GroupChatService {
     /**
      * 查询群聊历史记录。
      */
-    public GroupHistoryResponse fetchGroupHistory(String requester,
+    public ChatHistoryResponse fetchGroupHistory(String requester,
                                                   Long groupId,
                                                   Long before,
                                                   int limit,
@@ -108,7 +109,7 @@ public class GroupChatService {
 
         long totalCount = countGroupMessages(resolvedGroupId);
         if (totalCount == 0) {
-            return GroupHistoryResponse.builder()
+            return ChatHistoryResponse.builder()
                     .groupId(resolvedGroupId)
                     .mode(mode)
                     .messages(Collections.emptyList())
@@ -145,7 +146,7 @@ public class GroupChatService {
         }
 
         Long nextCursor = messages.isEmpty() ? null : messages.get(0).getTimestamp();
-        return GroupHistoryResponse.builder()
+        return ChatHistoryResponse.builder()
                 .groupId(resolvedGroupId)
                 .mode(effectiveMode)
                 .messages(messages)
@@ -156,10 +157,9 @@ public class GroupChatService {
     }
 
     /**
-     * 拉取群聊未读消息，并在返回前标记为已读。
+     * 拉取群聊未读消息；客户端确认后才标记已读。
      */
-    @Transactional
-    public GroupUnreadMessagesResponse fetchUnreadGroupMessages(String username,
+    public UnreadMessagesResponse fetchUnreadGroupMessages(String username,
                                                                 Long groupId,
                                                                 int limit) {
         String normalizedUsername = normalizeUsername(username, "用户名不能为空");
@@ -180,7 +180,7 @@ public class GroupChatService {
 
         List<GroupMessageReceiptEntity> receipts = groupMessageReceiptMapper.selectList(query);
         if (receipts.isEmpty()) {
-            return GroupUnreadMessagesResponse.builder()
+            return UnreadMessagesResponse.builder()
                     .messages(Collections.emptyList())
                     .total(0L)
                     .build();
@@ -191,7 +191,7 @@ public class GroupChatService {
                 .filter(Objects::nonNull)
                 .collect(Collectors.toList());
         if (messageIds.isEmpty()) {
-            return GroupUnreadMessagesResponse.builder()
+            return UnreadMessagesResponse.builder()
                     .messages(Collections.emptyList())
                     .total(0L)
                     .build();
@@ -204,15 +204,22 @@ public class GroupChatService {
         entities.sort(Comparator.comparingLong(ChatMessageEntity::getSentAt));
         List<ChatMessage> messages = toChatMessages(entities);
 
-        markReceiptsRead(receipts.stream()
-                .map(GroupMessageReceiptEntity::getId)
-                .filter(Objects::nonNull)
-                .collect(Collectors.toList()));
-
-        return GroupUnreadMessagesResponse.builder()
+        return UnreadMessagesResponse.builder()
                 .messages(messages)
                 .total(messages.size())
                 .build();
+    }
+
+    public void acknowledgeMessage(String username, Long messageId) {
+        if (messageId == null || messageId <= 0) {
+            throw new BusinessException("消息 ID 无效");
+        }
+        groupMessageReceiptMapper.update(null, Wrappers.<GroupMessageReceiptEntity>lambdaUpdate()
+                .eq(GroupMessageReceiptEntity::getMessageId, messageId)
+                .eq(GroupMessageReceiptEntity::getMemberUsername, normalizeUsername(username, "用户名不能为空"))
+                .eq(GroupMessageReceiptEntity::getReadFlag, false)
+                .set(GroupMessageReceiptEntity::getReadFlag, true)
+                .set(GroupMessageReceiptEntity::getReadAt, LocalDateTime.now()));
     }
 
     public List<String> listGroupMembers(Long groupId) {
@@ -250,28 +257,19 @@ public class GroupChatService {
             return Collections.emptyList();
         }
         return entities.stream()
-                .map(entity -> new ChatMessage(
+                .map(entity -> {
+                    ChatMessage message = new ChatMessage(
                         "group",
                         entity.getSender(),
                         null,
                         entity.getContent(),
                         entity.getSentAt(),
                         entity.getGroupId()
-                ))
+                    );
+                    message.setMessageId(entity.getId());
+                    return message;
+                })
                 .collect(Collectors.toList());
-    }
-
-    private void markReceiptsRead(List<Long> receiptIds) {
-        if (receiptIds == null || receiptIds.isEmpty()) {
-            return;
-        }
-        groupMessageReceiptMapper.update(
-                null,
-                Wrappers.<GroupMessageReceiptEntity>lambdaUpdate()
-                        .in(GroupMessageReceiptEntity::getId, receiptIds)
-                        .set(GroupMessageReceiptEntity::getReadFlag, true)
-                        .set(GroupMessageReceiptEntity::getReadAt, LocalDateTime.now())
-        );
     }
 
     private List<ChatMessageEntity> loadLatestMessages(Long groupId,

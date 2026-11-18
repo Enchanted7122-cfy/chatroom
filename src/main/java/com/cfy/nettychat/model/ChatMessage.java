@@ -38,6 +38,9 @@ public class ChatMessage {
      */
     private Long groupId;
 
+    /** 持久化消息 ID，客户端用它确认和去重。 */
+    private Long messageId;
+
     public ChatMessage(String type, String from, String to, String content, long timestamp) {
         this(type, from, to, content, timestamp, null);
     }
