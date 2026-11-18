@@ -2,6 +2,8 @@ server:
   port: 8083 # Spring Boot 服务端口，同时提供静态页面和 REST 接口
 
 netty:
+  business-threads: 4
+  business-queue-size: 1024
   port: 8081 # Netty WebSocket 监听端口
   websocket:
     path: /ws # WebSocket 握手路径

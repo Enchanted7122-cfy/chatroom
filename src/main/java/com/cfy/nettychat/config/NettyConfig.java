@@ -18,6 +18,12 @@ public class NettyConfig {
      */
     private int port;
 
+    /** 执行握手认证、消息处理和数据库访问的线程数。 */
+    private int businessThreads = 4;
+
+    /** 每个业务线程允许等待的任务数。 */
+    private int businessQueueSize = 1024;
+
     @NestedConfigurationProperty
     private Websocket websocket = new Websocket();
 

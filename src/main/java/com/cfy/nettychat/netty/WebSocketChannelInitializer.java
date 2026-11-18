@@ -28,6 +28,7 @@ public class WebSocketChannelInitializer extends ChannelInitializer<SocketChanne
 
     private final NettyConfig nettyConfig;
     private final ChatHandler chatHandler;
+    private final ChatBusinessExecutor chatBusinessExecutor;
 
     @Override
     protected void initChannel(SocketChannel ch) {
@@ -58,6 +59,6 @@ public class WebSocketChannelInitializer extends ChannelInitializer<SocketChanne
                 // WebSocket 协议处理器，内置握手和控制帧处理
                 .addLast(new WebSocketServerProtocolHandler(wsConfig))
                 // 自定义业务处理器
-                .addLast(chatHandler);
+                .addLast(chatBusinessExecutor.group(), chatHandler);
     }
 }
