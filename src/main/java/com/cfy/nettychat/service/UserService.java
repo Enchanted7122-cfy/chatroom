@@ -13,6 +13,8 @@ import com.cfy.nettychat.security.service.JwtTokenService;
 import com.cfy.nettychat.security.jwt.TokenPair;
 import com.cfy.nettychat.security.service.RefreshTokenService;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -28,6 +30,8 @@ import java.util.stream.Collectors;
 @Slf4j
 @Service
 public class UserService {
+
+    private static final PasswordEncoder PASSWORD_ENCODER = new BCryptPasswordEncoder();
 
     private final UserMapper userMapper;
     private final FriendRequestMapper friendRequestMapper;
@@ -54,7 +58,6 @@ public class UserService {
     public UserEntity register(String username, String password, String nickname) {
         validateUsernameAndPassword(username, password);
         String normalizedUsername = normalize(username);
-        String normalizedPassword = normalize(password);
         String normalizedNickname = StringUtils.hasText(nickname) ? nickname.trim() : normalizedUsername;
         if (userExists(normalizedUsername)) {
             log.warn("Attempt to register existing username {}", normalizedUsername);
@@ -63,7 +66,7 @@ public class UserService {
         log.info("Registering user {}", normalizedUsername);
         UserEntity entity = UserEntity.builder()
                 .username(normalizedUsername)
-                .password(normalizedPassword)
+                .password(PASSWORD_ENCODER.encode(password))
                 .nickname(normalizedNickname)
                 .build();
         userMapper.insert(entity);
@@ -77,10 +80,9 @@ public class UserService {
     public TokenPair login(String username, String password) {
         validateUsernameAndPassword(username, password);
         String normalizedUsername = normalize(username);
-        String normalizedPassword = normalize(password);
         log.info("User {} attempting login", normalizedUsername);
         UserEntity user = findByUsername(normalizedUsername);
-        if (user == null || !user.getPassword().equals(normalizedPassword)) {
+        if (user == null || !PASSWORD_ENCODER.matches(password, user.getPassword())) {
             log.warn("User {} login failed due to invalid credentials", normalizedUsername);
             throw new BusinessException("用户名或密码错误");
         }
