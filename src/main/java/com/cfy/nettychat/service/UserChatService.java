@@ -33,6 +33,7 @@ public class UserChatService {
     private final UserService userService;
     private final ChatMessageService chatMessageService;
     private final ChatMessageMapper chatMessageMapper;
+    private final HistoryCursorService historyCursorService;
 
     /**
      * 发送私聊消息并持久化到数据库。
@@ -68,6 +69,7 @@ public class UserChatService {
         String normalizedRequester = normalizeUsername(requester, "用户名为空");
         String normalizedFriend = normalizeUsername(friend, "好友不能为空");
         ensureFriendship(normalizedRequester, normalizedFriend);
+        ChatMessageEntity cursor = historyCursorService.resolveCursor(before, baseConversationQuery(normalizedRequester, normalizedFriend));
 
         int pageSize = Math.min(Math.max(limit, 1), MAX_HISTORY_LIMIT);
         ChatHistoryMode mode = requestedMode != null ? requestedMode : ChatHistoryMode.RECENT;
@@ -88,28 +90,28 @@ public class UserChatService {
         ChatHistoryMode effectiveMode = mode;
 
         if (mode == ChatHistoryMode.ALL || totalCount <= pageSize) {
-            List<ChatMessageEntity> entities = loadLatestMessages(normalizedRequester, normalizedFriend, before, pageSize);
+            List<ChatMessageEntity> entities = loadLatestMessages(normalizedRequester, normalizedFriend, cursor, pageSize);
             messages = toChatMessages(entities);
-            hasMore = hasMoreAllMode(normalizedRequester, normalizedFriend, before, entities, totalCount);
+            hasMore = hasMoreAllMode(normalizedRequester, normalizedFriend, cursor, entities, totalCount);
             effectiveMode = ChatHistoryMode.ALL;
         } else {
-            long windowStart = resolveRecentWindowStart(before);
-            List<ChatMessageEntity> recentEntities = loadRecentMessages(normalizedRequester, normalizedFriend, before, pageSize, windowStart);
+            long windowStart = resolveRecentWindowStart(cursor);
+            List<ChatMessageEntity> recentEntities = loadRecentMessages(normalizedRequester, normalizedFriend, cursor, pageSize, windowStart);
             if (recentEntities.isEmpty()) {
-                List<ChatMessageEntity> fallback = loadLatestMessages(normalizedRequester, normalizedFriend, before, pageSize);
+                List<ChatMessageEntity> fallback = loadLatestMessages(normalizedRequester, normalizedFriend, cursor, pageSize);
                 messages = toChatMessages(fallback);
-                hasMore = hasMoreAllMode(normalizedRequester, normalizedFriend, before, fallback, totalCount);
+                hasMore = hasMoreAllMode(normalizedRequester, normalizedFriend, cursor, fallback, totalCount);
                 effectiveMode = ChatHistoryMode.ALL;
             } else {
                 messages = toChatMessages(recentEntities);
-                long recentCount = countRecentMessages(normalizedRequester, normalizedFriend, before, windowStart);
+                long recentCount = countRecentMessages(normalizedRequester, normalizedFriend, cursor, windowStart);
                 boolean truncatedRecent = recentCount > recentEntities.size();
-                boolean hasOlder = hasOlderThanRecentWindow(normalizedRequester, normalizedFriend, before, recentEntities, windowStart, totalCount, recentCount);
+                boolean hasOlder = hasOlderThanRecentWindow(normalizedRequester, normalizedFriend, cursor, recentEntities, windowStart, totalCount, recentCount);
                 hasMore = truncatedRecent || hasOlder;
             }
         }
 
-        Long nextCursor = messages.isEmpty() ? null : messages.get(0).getTimestamp();
+        Long nextCursor = messages.isEmpty() ? null : messages.get(0).getMessageId();
         return ChatHistoryResponse.builder()
                 .mode(effectiveMode)
                 .messages(messages)
@@ -212,13 +214,11 @@ public class UserChatService {
 
     private List<ChatMessageEntity> loadLatestMessages(String requester,
                                                        String friend,
-                                                       Long before,
+                                                       ChatMessageEntity before,
                                                        int limit) {
         LambdaQueryWrapper<ChatMessageEntity> query = baseConversationQuery(requester, friend);
-        if (before != null && before > 0) {
-            query.lt(ChatMessageEntity::getSentAt, before);
-        }
-        query.orderByDesc(ChatMessageEntity::getSentAt)
+        historyCursorService.applyBefore(query, before);
+        query.orderByDesc(ChatMessageEntity::getSentAt).orderByDesc(ChatMessageEntity::getId)
                 .last("LIMIT " + limit);
         List<ChatMessageEntity> entities = chatMessageMapper.selectList(query);
         Collections.reverse(entities);
@@ -227,21 +227,19 @@ public class UserChatService {
 
     private List<ChatMessageEntity> loadEntireConversation(String requester, String friend) {
         LambdaQueryWrapper<ChatMessageEntity> query = baseConversationQuery(requester, friend);
-        query.orderByAsc(ChatMessageEntity::getSentAt);
+        query.orderByAsc(ChatMessageEntity::getSentAt).orderByAsc(ChatMessageEntity::getId);
         return chatMessageMapper.selectList(query);
     }
 
     private List<ChatMessageEntity> loadRecentMessages(String requester,
                                                        String friend,
-                                                       Long before,
+                                                       ChatMessageEntity before,
                                                        int limit,
                                                        long windowStart) {
         LambdaQueryWrapper<ChatMessageEntity> query = baseConversationQuery(requester, friend);
         query.ge(ChatMessageEntity::getSentAt, windowStart);
-        if (before != null && before > 0) {
-            query.lt(ChatMessageEntity::getSentAt, before);
-        }
-        query.orderByDesc(ChatMessageEntity::getSentAt)
+        historyCursorService.applyBefore(query, before);
+        query.orderByDesc(ChatMessageEntity::getSentAt).orderByDesc(ChatMessageEntity::getId)
                 .last("LIMIT " + limit);
         List<ChatMessageEntity> entities = chatMessageMapper.selectList(query);
         Collections.reverse(entities);
@@ -254,34 +252,32 @@ public class UserChatService {
 
     private long countRecentMessages(String requester,
                                      String friend,
-                                     Long before,
+                                     ChatMessageEntity before,
                                      long windowStart) {
         LambdaQueryWrapper<ChatMessageEntity> query = baseConversationQuery(requester, friend);
         query.ge(ChatMessageEntity::getSentAt, windowStart);
-        if (before != null && before > 0) {
-            query.lt(ChatMessageEntity::getSentAt, before);
-        }
+        historyCursorService.applyBefore(query, before);
         return chatMessageMapper.selectCount(query);
     }
 
     private boolean hasMoreAllMode(String requester,
                                    String friend,
-                                   Long before,
+                                   ChatMessageEntity before,
                                    List<ChatMessageEntity> entities,
                                    long totalCount) {
         if (entities.isEmpty()) {
             return false;
         }
-        if (before == null || before <= 0) {
+        if (before == null) {
             return totalCount > entities.size();
         }
-        long oldestTimestamp = entities.get(0).getSentAt();
-        return existsMessagesBefore(requester, friend, oldestTimestamp);
+        ChatMessageEntity oldest = entities.get(0);
+        return existsMessagesBefore(requester, friend, oldest);
     }
 
     private boolean hasOlderThanRecentWindow(String requester,
                                              String friend,
-                                             Long before,
+                                             ChatMessageEntity before,
                                              List<ChatMessageEntity> currentEntities,
                                              long windowStart,
                                              long totalCount,
@@ -289,26 +285,26 @@ public class UserChatService {
         if (currentEntities.isEmpty()) {
             return false;
         }
-        if (before != null && before > 0) {
-            long oldestTimestamp = currentEntities.get(0).getSentAt();
-            return existsMessagesBefore(requester, friend, oldestTimestamp);
+        if (before != null) {
+            ChatMessageEntity oldest = currentEntities.get(0);
+            return existsMessagesBefore(requester, friend, oldest);
         }
         boolean hasOlderThanWindow = totalCount > recentCount;
         if (hasOlderThanWindow) {
             return true;
         }
-        long oldestTimestamp = currentEntities.get(0).getSentAt();
-        return oldestTimestamp > windowStart && existsMessagesBefore(requester, friend, oldestTimestamp);
+        ChatMessageEntity oldest = currentEntities.get(0);
+        return oldest.getSentAt() > windowStart && existsMessagesBefore(requester, friend, oldest);
     }
 
-    private boolean existsMessagesBefore(String requester, String friend, long timestampExclusive) {
+    private boolean existsMessagesBefore(String requester, String friend, ChatMessageEntity oldest) {
         LambdaQueryWrapper<ChatMessageEntity> query = baseConversationQuery(requester, friend);
-        query.lt(ChatMessageEntity::getSentAt, timestampExclusive);
+        historyCursorService.applyBefore(query, oldest);
         return chatMessageMapper.selectCount(query) > 0;
     }
 
-    private long resolveRecentWindowStart(Long before) {
-        long referencePoint = before != null && before > 0 ? before : System.currentTimeMillis();
+    private long resolveRecentWindowStart(ChatMessageEntity before) {
+        long referencePoint = before != null ? before.getSentAt() : System.currentTimeMillis();
         long windowStart = referencePoint - RECENT_WINDOW_MILLIS;
         return Math.max(windowStart, 0);
     }

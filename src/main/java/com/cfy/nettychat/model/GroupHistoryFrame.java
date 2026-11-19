@@ -23,6 +23,7 @@ public class GroupHistoryFrame {
 
     private final boolean hasMore;
 
+    /** Oldest message ID, passed back as before for the next page. */
     private final Long nextCursor;
 
     private final long totalCount;

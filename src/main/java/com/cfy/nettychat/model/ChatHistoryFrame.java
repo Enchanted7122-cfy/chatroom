@@ -39,7 +39,7 @@ public class ChatHistoryFrame {
     private final boolean hasMore;
 
     /**
-     * Cursor timestamp to pass when requesting the next page.
+     * Oldest message ID to pass as before when requesting the next page.
      */
     private final Long nextCursor;
 

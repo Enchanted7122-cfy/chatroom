@@ -47,6 +47,7 @@ public class GroupChatService {
     private final GroupMemberMapper groupMemberMapper;
     private final ChatMessageService chatMessageService;
     private final ChatMessageMapper chatMessageMapper;
+    private final HistoryCursorService historyCursorService;
     private final GroupMessageReceiptMapper groupMessageReceiptMapper;
 
     /**
@@ -103,6 +104,7 @@ public class GroupChatService {
         ensureUserExists(normalizedRequester);
         Long resolvedGroupId = requireGroupId(groupId);
         ensureGroupMember(normalizedRequester, resolvedGroupId);
+        ChatMessageEntity cursor = historyCursorService.resolveCursor(before, baseGroupQuery(resolvedGroupId));
 
         int pageSize = Math.min(Math.max(limit, 1), MAX_HISTORY_LIMIT);
         ChatHistoryMode mode = requestedMode != null ? requestedMode : ChatHistoryMode.RECENT;
@@ -124,28 +126,28 @@ public class GroupChatService {
         ChatHistoryMode effectiveMode = mode;
 
         if (mode == ChatHistoryMode.ALL || totalCount <= pageSize) {
-            List<ChatMessageEntity> entities = loadLatestMessages(resolvedGroupId, before, pageSize);
+            List<ChatMessageEntity> entities = loadLatestMessages(resolvedGroupId, cursor, pageSize);
             messages = toChatMessages(entities);
-            hasMore = hasMoreAllMode(resolvedGroupId, before, entities, totalCount);
+            hasMore = hasMoreAllMode(resolvedGroupId, cursor, entities, totalCount);
             effectiveMode = ChatHistoryMode.ALL;
         } else {
-            long windowStart = resolveRecentWindowStart(before);
-            List<ChatMessageEntity> recentEntities = loadRecentMessages(resolvedGroupId, before, pageSize, windowStart);
+            long windowStart = resolveRecentWindowStart(cursor);
+            List<ChatMessageEntity> recentEntities = loadRecentMessages(resolvedGroupId, cursor, pageSize, windowStart);
             if (recentEntities.isEmpty()) {
-                List<ChatMessageEntity> fallback = loadLatestMessages(resolvedGroupId, before, pageSize);
+                List<ChatMessageEntity> fallback = loadLatestMessages(resolvedGroupId, cursor, pageSize);
                 messages = toChatMessages(fallback);
-                hasMore = hasMoreAllMode(resolvedGroupId, before, fallback, totalCount);
+                hasMore = hasMoreAllMode(resolvedGroupId, cursor, fallback, totalCount);
                 effectiveMode = ChatHistoryMode.ALL;
             } else {
                 messages = toChatMessages(recentEntities);
-                long recentCount = countRecentMessages(resolvedGroupId, before, windowStart);
+                long recentCount = countRecentMessages(resolvedGroupId, cursor, windowStart);
                 boolean truncatedRecent = recentCount > recentEntities.size();
-                boolean hasOlder = hasOlderThanRecentWindow(resolvedGroupId, before, recentEntities, windowStart, totalCount, recentCount);
+                boolean hasOlder = hasOlderThanRecentWindow(resolvedGroupId, cursor, recentEntities, windowStart, totalCount, recentCount);
                 hasMore = truncatedRecent || hasOlder;
             }
         }
 
-        Long nextCursor = messages.isEmpty() ? null : messages.get(0).getTimestamp();
+        Long nextCursor = messages.isEmpty() ? null : messages.get(0).getMessageId();
         return ChatHistoryResponse.builder()
                 .groupId(resolvedGroupId)
                 .mode(effectiveMode)
@@ -273,13 +275,11 @@ public class GroupChatService {
     }
 
     private List<ChatMessageEntity> loadLatestMessages(Long groupId,
-                                                      Long before,
+                                                      ChatMessageEntity before,
                                                       int limit) {
         LambdaQueryWrapper<ChatMessageEntity> query = baseGroupQuery(groupId);
-        if (before != null && before > 0) {
-            query.lt(ChatMessageEntity::getSentAt, before);
-        }
-        query.orderByDesc(ChatMessageEntity::getSentAt)
+        historyCursorService.applyBefore(query, before);
+        query.orderByDesc(ChatMessageEntity::getSentAt).orderByDesc(ChatMessageEntity::getId)
                 .last("LIMIT " + limit);
         List<ChatMessageEntity> entities = chatMessageMapper.selectList(query);
         Collections.reverse(entities);
@@ -287,15 +287,13 @@ public class GroupChatService {
     }
 
     private List<ChatMessageEntity> loadRecentMessages(Long groupId,
-                                                       Long before,
+                                                       ChatMessageEntity before,
                                                        int limit,
                                                        long windowStart) {
         LambdaQueryWrapper<ChatMessageEntity> query = baseGroupQuery(groupId);
         query.ge(ChatMessageEntity::getSentAt, windowStart);
-        if (before != null && before > 0) {
-            query.lt(ChatMessageEntity::getSentAt, before);
-        }
-        query.orderByDesc(ChatMessageEntity::getSentAt)
+        historyCursorService.applyBefore(query, before);
+        query.orderByDesc(ChatMessageEntity::getSentAt).orderByDesc(ChatMessageEntity::getId)
                 .last("LIMIT " + limit);
         List<ChatMessageEntity> entities = chatMessageMapper.selectList(query);
         Collections.reverse(entities);
@@ -307,32 +305,30 @@ public class GroupChatService {
     }
 
     private long countRecentMessages(Long groupId,
-                                     Long before,
+                                     ChatMessageEntity before,
                                      long windowStart) {
         LambdaQueryWrapper<ChatMessageEntity> query = baseGroupQuery(groupId);
         query.ge(ChatMessageEntity::getSentAt, windowStart);
-        if (before != null && before > 0) {
-            query.lt(ChatMessageEntity::getSentAt, before);
-        }
+        historyCursorService.applyBefore(query, before);
         return chatMessageMapper.selectCount(query);
     }
 
     private boolean hasMoreAllMode(Long groupId,
-                                   Long before,
+                                   ChatMessageEntity before,
                                    List<ChatMessageEntity> entities,
                                    long totalCount) {
         if (entities.isEmpty()) {
             return false;
         }
-        if (before == null || before <= 0) {
+        if (before == null) {
             return totalCount > entities.size();
         }
-        long oldestTimestamp = entities.get(0).getSentAt();
-        return existsMessagesBefore(groupId, oldestTimestamp);
+        ChatMessageEntity oldest = entities.get(0);
+        return existsMessagesBefore(groupId, oldest);
     }
 
     private boolean hasOlderThanRecentWindow(Long groupId,
-                                             Long before,
+                                             ChatMessageEntity before,
                                              List<ChatMessageEntity> currentEntities,
                                              long windowStart,
                                              long totalCount,
@@ -340,21 +336,21 @@ public class GroupChatService {
         if (currentEntities.isEmpty()) {
             return false;
         }
-        if (before != null && before > 0) {
-            long oldestTimestamp = currentEntities.get(0).getSentAt();
-            return existsMessagesBefore(groupId, oldestTimestamp);
+        if (before != null) {
+            ChatMessageEntity oldest = currentEntities.get(0);
+            return existsMessagesBefore(groupId, oldest);
         }
         boolean hasOlderThanWindow = totalCount > recentCount;
         if (hasOlderThanWindow) {
             return true;
         }
-        long oldestTimestamp = currentEntities.get(0).getSentAt();
-        return oldestTimestamp > windowStart && existsMessagesBefore(groupId, oldestTimestamp);
+        ChatMessageEntity oldest = currentEntities.get(0);
+        return oldest.getSentAt() > windowStart && existsMessagesBefore(groupId, oldest);
     }
 
-    private boolean existsMessagesBefore(Long groupId, long timestampExclusive) {
+    private boolean existsMessagesBefore(Long groupId, ChatMessageEntity oldest) {
         LambdaQueryWrapper<ChatMessageEntity> query = baseGroupQuery(groupId);
-        query.lt(ChatMessageEntity::getSentAt, timestampExclusive);
+        historyCursorService.applyBefore(query, oldest);
         return chatMessageMapper.selectCount(query) > 0;
     }
 
@@ -364,8 +360,8 @@ public class GroupChatService {
                 .eq(ChatMessageEntity::getGroupId, groupId);
     }
 
-    private long resolveRecentWindowStart(Long before) {
-        long referencePoint = before != null && before > 0 ? before : System.currentTimeMillis();
+    private long resolveRecentWindowStart(ChatMessageEntity before) {
+        long referencePoint = before != null ? before.getSentAt() : System.currentTimeMillis();
         long windowStart = referencePoint - RECENT_WINDOW_MILLIS;
         return Math.max(windowStart, 0);
     }

@@ -21,6 +21,7 @@ public class ChatHistoryResponse {
     private ChatHistoryMode mode;
     private List<ChatMessage> messages;
     private boolean hasMore;
+    /** Oldest message ID, passed back as before for the next page. */
     private Long nextCursor;
     private long totalCount;
 }
