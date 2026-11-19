@@ -1,7 +1,6 @@
 package com.cfy.nettychat.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.cfy.nettychat.dto.GroupInvitationNotification;
 import com.cfy.nettychat.dto.GroupInvitationView;
 import com.cfy.nettychat.dto.GroupJoinCandidateView;
 import com.cfy.nettychat.dto.GroupJoinRequestView;
@@ -19,11 +18,6 @@ import com.cfy.nettychat.mapper.GroupMapper;
 import com.cfy.nettychat.mapper.GroupMemberMapper;
 import com.cfy.nettychat.model.GroupJoinRequestStatus;
 import com.cfy.nettychat.model.GroupInvitationStatus;
-import com.cfy.nettychat.netty.NioWebSocketHolder;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.netty.channel.Channel;
-import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -54,7 +48,8 @@ public class GroupService {
     private final GroupMemberMapper groupMemberMapper;
     private final GroupInvitationMapper groupInvitationMapper;
     private final GroupJoinRequestMapper groupJoinRequestMapper;
-    private final ObjectMapper objectMapper;
+    private final GroupInvitationNotifier invitationNotifier;
+    private final GroupMembershipService membershipService;
 
     /**
      * 向好友发送建群邀请。
@@ -95,8 +90,8 @@ public class GroupService {
         log.info("User {} invites {} to create group {}", inviter, invitee, resolvedGroupName);
         GroupInvitationEntity persisted = groupInvitationMapper.selectById(invitation.getId());
         GroupInvitationEntity effective = persisted != null ? persisted : invitation;
-        notifyInvitationUpdate(inviter, "created", effective, null);
-        notifyInvitationUpdate(invitee, "created", effective, null);
+        invitationNotifier.notifyAfterCommit(inviter, "created", toInvitationView(effective), null);
+        invitationNotifier.notifyAfterCommit(invitee, "created", toInvitationView(effective), null);
         return effective;
     }
 
@@ -170,8 +165,8 @@ public class GroupService {
         groupInvitationMapper.updateById(invitation);
         log.info("User {} accepted group invitation {} and group {} created", invitee, invitationId, group.getId());
         GroupSummaryView summary = buildGroupSummary(group.getId());
-        notifyInvitationUpdate(invitation.getInviterUsername(), "accepted", invitation, summary);
-        notifyInvitationUpdate(invitee, "accepted", invitation, summary);
+        invitationNotifier.notifyAfterCommit(invitation.getInviterUsername(), "accepted", toInvitationView(invitation), summary);
+        invitationNotifier.notifyAfterCommit(invitee, "accepted", toInvitationView(invitation), summary);
         return summary;
     }
 
@@ -201,8 +196,8 @@ public class GroupService {
         invitation.setRespondedAt(LocalDateTime.now());
         groupInvitationMapper.updateById(invitation);
         log.info("User {} rejected group invitation {}", invitee, invitationId);
-        notifyInvitationUpdate(invitation.getInviterUsername(), "rejected", invitation, null);
-        notifyInvitationUpdate(invitee, "rejected", invitation, null);
+        invitationNotifier.notifyAfterCommit(invitation.getInviterUsername(), "rejected", toInvitationView(invitation), null);
+        invitationNotifier.notifyAfterCommit(invitee, "rejected", toInvitationView(invitation), null);
     }
 
     /**
@@ -622,72 +617,15 @@ public class GroupService {
                 .build();
     }
 
-    private void notifyInvitationUpdate(String username,
-                                        String action,
-                                        GroupInvitationEntity invitation,
-                                        GroupSummaryView groupSummary) {
-        Channel channel = NioWebSocketHolder.getChannel(username);
-        if (channel == null) {
-            return;
-        }
-        GroupInvitationNotification notification = GroupInvitationNotification.builder()
-                .action(action)
-                .invitation(toInvitationView(invitation))
-                .group(groupSummary)
-                .build();
-        try {
-            String payload = objectMapper.writeValueAsString(notification);
-            channel.writeAndFlush(new TextWebSocketFrame(payload));
-        } catch (JsonProcessingException ex) {
-            log.warn("Failed to push group invitation notification to {}: {}", username, ex.getMessage());
-        }
-    }
-
-    @Transactional
     public void disbandGroup(String operatorUsername, Long groupId) {
-        String operator = requireUsername(operatorUsername, "操作用户不能为空");
-        ensureUserExists(operator);
-        GroupEntity group = requireGroup(groupId);
-        if (!matchesUsername(group.getOwnerUsername(), operator)) {
-            throw new BusinessException("仅群主可以解散群聊");
-        }
-        int removed = groupMemberMapper.delete(
-                Wrappers.<GroupMemberEntity>lambdaQuery()
-                        .eq(GroupMemberEntity::getGroupId, group.getId())
-        );
-        groupMapper.deleteById(group.getId());
-        log.info("Group {} disbanded by {} (removed {} members)", group.getId(), operator, removed);
+        membershipService.disbandGroup(operatorUsername, groupId);
     }
 
-    @Transactional
     public boolean exitGroup(String username, Long groupId) {
-        String normalized = requireUsername(username, "用户名不能为空");
-        ensureUserExists(normalized);
-        GroupEntity group = requireGroup(groupId);
-        GroupMemberEntity membership = groupMemberMapper.selectOne(
-                Wrappers.<GroupMemberEntity>lambdaQuery()
-                        .eq(GroupMemberEntity::getGroupId, group.getId())
-                        .eq(GroupMemberEntity::getMemberUsername, normalized)
-        );
-        if (membership == null) {
-            throw new BusinessException("当前用户不在该群聊中");
-        }
-        if (matchesUsername(group.getOwnerUsername(), normalized)) {
-            disbandGroup(normalized, groupId);
-            return true;
-        }
-        groupMemberMapper.delete(
-                Wrappers.<GroupMemberEntity>lambdaQuery()
-                        .eq(GroupMemberEntity::getGroupId, group.getId())
-                        .eq(GroupMemberEntity::getMemberUsername, normalized)
-        );
-        log.info("User {} exited group {}", normalized, groupId);
-        return false;
+        return membershipService.exitGroup(username, groupId);
     }
 
     public Long getOwnerId(Long groupId) {
-        GroupEntity group = requireGroup(groupId);
-        UserEntity owner = userService.findByUsername(group.getOwnerUsername());
-        return owner != null ? owner.getId() : null;
+        return membershipService.getOwnerId(groupId);
     }
 }
