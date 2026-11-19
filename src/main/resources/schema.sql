@@ -6,7 +6,11 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     receiver VARCHAR(64),
     content TEXT NOT NULL,
     sent_at BIGINT NOT NULL,
-    is_read TINYINT(1) DEFAULT 0
+    is_read TINYINT(1) DEFAULT 0,
+    group_id BIGINT DEFAULT NULL,
+    INDEX idx_chat_private_history (message_type, sender, receiver, sent_at, id),
+    INDEX idx_chat_private_reverse_history (message_type, receiver, sender, sent_at, id),
+    INDEX idx_chat_group_history (message_type, group_id, sent_at, id)
 );
 
 CREATE TABLE IF NOT EXISTS chat_users (
@@ -75,10 +79,6 @@ CREATE TABLE IF NOT EXISTS chat_group_invitations (
     CONSTRAINT fk_chat_group_invite_group FOREIGN KEY (result_group_id) REFERENCES chat_groups(id)
 );
 
--- 新增字段用来处理未读信息
-ALTER TABLE chat_messages
-    ADD COLUMN IF NOT EXISTS is_read TINYINT(1) DEFAULT 0;
-
 -- 群消息已读回执表
 CREATE TABLE IF NOT EXISTS chat_group_message_receipts (
     id BIGINT PRIMARY KEY AUTO_INCREMENT,
@@ -92,6 +92,14 @@ CREATE TABLE IF NOT EXISTS chat_group_message_receipts (
     CONSTRAINT fk_group_message_receipt_user FOREIGN KEY (member_username) REFERENCES chat_users(username)
 );
 
--- 为历史消息补充 group_id 字段（旧库兼容）
-ALTER TABLE chat_messages
-    ADD COLUMN group_id BIGINT DEFAULT NULL;
+CREATE TABLE IF NOT EXISTS chat_group_join_requests (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    group_id BIGINT NOT NULL,
+    requester_username VARCHAR(64) NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    responded_at TIMESTAMP NULL DEFAULT NULL,
+    responded_by VARCHAR(64) DEFAULT NULL,
+    CONSTRAINT fk_chat_join_group FOREIGN KEY (group_id) REFERENCES chat_groups(id) ON DELETE CASCADE,
+    CONSTRAINT fk_chat_join_requester FOREIGN KEY (requester_username) REFERENCES chat_users(username)
+);
